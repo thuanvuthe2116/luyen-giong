@@ -305,24 +305,54 @@ function sustain(db, noiseRef) {
 function matchPauses(chunks, res) {
   const total = chunks.reduce((s, c) => s + c.syl, 0), plan = [];
   let acc = 0;
-  chunks.forEach((c, i) => { acc += c.syl; if (i < chunks.length - 1) plan.push({ at: acc / total, br: c.br, i }); });
-  const got = []; let sp = 0;
-  res.runs.forEach((r, i) => { sp += r.d; if (i < res.runs.length - 1) got.push({ at: sp / res.speech, d: res.pauses[i].d, t: res.pauses[i].t }); });
-  const tol = Math.max(2.6 / total, 0.018), used = new Set();
-  const pairs = [];
-  plan.forEach((p, pi) => got.forEach((g, gi) => { const e = Math.abs(p.at - g.at); if (e <= tol) pairs.push([e, pi, gi]); }));
-  pairs.sort((a, b) => a[0] - b[0]);
-  for (const [, pi, gi] of pairs) if (!plan[pi].hit && !used.has(gi)) { plan[pi].hit = got[gi]; used.add(gi); }
+  chunks.forEach((c, i) => { acc += c.syl; if (i < chunks.length - 1) plan.push({ at: acc / total, syl: acc, br: c.br, i }); });
+  const got = []; let sp = 0, nu = 0; const all = Math.max(1, res.runs.reduce((s, r) => s + r.n, 0));
+  res.runs.forEach((r, i) => { sp += r.d; nu += r.n; if (i < res.runs.length - 1) got.push({ at: sp / res.speech, syl: nu / all * total, d: res.pauses[i].d, t: res.pauses[i].t }); });
+  /* Ghép theo thứ tự: đoạn giữa hai dấu ngắt có bao nhiêu âm tiết thì đoạn giữa hai chỗ nghỉ cũng phải nghe được chừng ấy.
+     So bằng số âm tiết chứ không bằng thời gian, nên đọc câu nhanh câu chậm vẫn ghép đúng. */
+  const P = plan.length, G = got.length, W = 9, used = new Set(), sy = i => i < 0 ? 0 : i >= P ? total : plan[i].syl, gy = j => j < 0 ? 0 : j >= G ? total : got[j].syl;
+  const cost = new Map([['-1,-1', 0]]), from = new Map(), miss = i => plan[i].br === 2 ? 1.5 : 0.9;
+  const step = (i, j) => {
+    let best = Infinity, who = null;
+    for (let p = i - 1, m = 0; p >= -1 && p >= i - W; p--) {
+      for (let q = j - 1, x = 0; q >= -1 && q >= j - W; q--) {
+        const c0 = cost.get(p + ',' + q);
+        if (c0 != null) { const c = c0 + m + x + Math.max(0, Math.abs((sy(i) - sy(p)) - (gy(j) - gy(q))) - 0.8) * 0.8; if (c < best) { best = c; who = [p, q]; } }
+        if (q >= 0) x += got[q].d >= 0.5 ? 1.2 : 0.9;
+      }
+      if (p >= 0) m += miss(p);
+    }
+    if (who) { cost.set(i + ',' + j, best); from.set(i + ',' + j, who); }
+  };
+  for (let i = 0; i < P; i++) for (let j = 0; j < G; j++) step(i, j);
+  step(P, G);
+  for (let k = from.get(P + ',' + G); k && k[0] >= 0 && k[1] >= 0; k = from.get(k[0] + ',' + k[1])) { plan[k[0]].hit = got[k[1]]; used.add(k[1]); }
   const extra = got.filter((_, i) => !used.has(i)).map(g => {
-    let a = 0, k = 0; while (k < chunks.length - 1 && (a + chunks[k].syl) / total < g.at) a += chunks[k++].syl;
+    let a = 0, k = 0; while (k < chunks.length - 1 && a + chunks[k].syl < g.syl) a += chunks[k++].syl;
     return { t: g.t, d: g.d, chunk: k };
   });
-  return { planned: plan.length, hit: plan.filter(p => p.hit).length,
+  return { planned: plan.length, hit: plan.filter(p => p.hit).length, hits: plan.map(p => p.hit || null),
            longPlanned: plan.filter(p => p.br === 2).length, longHit: plan.filter(p => p.br === 2 && p.hit).length,
            missed: plan.filter(p => !p.hit).map(p => p.i), extra };
 }
 
+/* Lúc bắt đầu và kết thúc của từng cụm trong bản thu. Neo ở các dấu ngắt đã khớp, giữa hai neo thì chia theo số âm tiết. */
+function chunkTimes(chunks, res, m) {
+  const total = chunks.reduce((s, c) => s + c.syl, 0), n = chunks.length, last = res.runs[res.runs.length - 1];
+  const at = s => { for (const r of res.runs) { if (s <= r.d) return r.t + s; s -= r.d; } return last.t + last.d; };   // giây nói thứ s rơi vào lúc nào
+  const cum = []; chunks.reduce((s, c) => (cum.push(s + c.syl), s + c.syl), 0);
+  const anchor = [[0, 0]]; m.hits.forEach((h, i) => { if (h) anchor.push([cum[i], h.at * res.speech]); }); anchor.push([total, res.speech]);
+  const out = chunks.map(() => [0, 0, true]); out[0][0] = res.runs[0].t; out[n - 1][1] = last.t + last.d;
+  for (let i = 0; i < n - 1; i++) {
+    const h = m.hits[i]; if (h) { out[i][1] = h.t; out[i + 1][0] = h.t + h.d; continue; }
+    const k = anchor.findIndex(a => a[0] > cum[i]), [s0, v0] = anchor[k - 1], [s1, v1] = anchor[k], t = at(v0 + (cum[i] - s0) / (s1 - s0) * (v1 - v0));
+    out[i][1] = out[i + 1][0] = t; out[i][2] = false;   // không có chỗ nghỉ ở đây, mốc chỉ là ước lượng
+  }
+  return out;
+}
+
 /* ---------- so hai lượt đọc cùng câu: đọc đều và đọc nhấn ---------- */
+const clampN = (x, a, b) => Math.min(b, Math.max(a, x));
 function speechFrames(take) {   // bỏ khoảng lặng >= 120 ms để hai lượt khớp nhau theo tiếng
   const lv = threshold(take.db, take.noise), runs = runsOf(take.db, lv.thr, 0.12), idx = [];
   for (const [a, b] of runs) for (let i = a >> 1; i < b >> 1; i++) idx.push(i);
@@ -350,21 +380,27 @@ function compareEmphasis(flat, emph, from, to, total) {
   const A = speechFrames(flat), B = speechFrames(emph);
   if (A.idx.length < 25 || B.idx.length < 25) return null;
   const map = dtw(A.B, B.B), nA = A.idx.length, nB = B.idx.length;
-  const a0 = Math.round(from / total * nA), a1 = Math.min(nA, Math.round(to / total * nA));
-  const b0 = Math.max(0, map[Math.min(a0, nA - 1)]), b1 = a1 >= nA ? nB : Math.max(b0 + 1, map[a1]);
+  /* Từ khóa ở lượt đều: đếm theo đỉnh âm tiết. Sang lượt nhấn: dò theo âm sắc, rồi nếu sát đó có khoảng lặng thì mép từ khóa chính là mép khoảng lặng. */
+  const nucs = (tk, S) => { const pk = pct(tk.son, 0.95); return S.runs.flatMap(([x, y]) => nucleiOf(tk.son, x, y, pk)); }, nuc = nucs(flat, A), nucB = nucs(emph, B);
+  const edge = k => {
+    if (k <= 0) return 0; if (k >= total) return nA; if (nuc.length < 4) return Math.round(k / total * nA);
+    const q = k / total * nuc.length, j = clampN(Math.round(q), 1, nuc.length - 1), t = (nuc[j - 1] + nuc[j]) / 2 / 2, i = A.idx.findIndex(v => v >= t); return i < 0 ? nA : i;
+  };
+  const a0 = Math.min(edge(from), nA - 2), a1 = Math.max(a0 + 1, edge(to));
+  let b0 = Math.max(0, map[a0]), b1 = a1 >= nA ? nB : Math.max(b0 + 1, map[a1]);
+  const gaps = B.runs.slice(1).map((r, i) => [B.runs[i][1] / FPS, r[0] / FPS]).filter(([x, y]) => y - x >= 0.15), NEAR = 0.3;
+  const sylB = t => nucB.filter(i => i < t * FPS).length / Math.max(1, nucB.length) * total;   // đọc tới giây t thì được bao nhiêu âm tiết
+  const snap = (t, k) => gaps.filter(([x, y]) => t > x - NEAR && t < y + NEAR).sort((p, q) => (q[1] - q[0]) - (p[1] - p[0]))[0] || gaps.map(g => [Math.abs(sylB(g[0]) - k), g]).filter(q => q[0] <= 0.7).sort((p, q) => p[0] - q[0])[0]?.[1];
+  const g0 = from > 0 ? snap(B.idx[b0] * 0.02, from) : null, g1 = to < total ? snap(B.idx[Math.min(nB - 1, b1)] * 0.02, to) : null;
+  if (g0) { const i = B.idx.findIndex(v => v * 0.02 >= g0[1] - 0.02); if (i >= 0 && i < b1 - 4) b0 = i; }
+  if (g1 && g1 !== g0) { const i = B.idx.findIndex(v => v * 0.02 >= g1[0] - 0.001); if (i > b0 + 4) b1 = i; }
   const lvl = (S, tk, i0, i1) => { const v = []; for (let i = i0; i < i1; i++) v.push(tk.db[Math.min(tk.db.length - 1, S.idx[i] * 2)]); return v.length ? pct(v, 0.7) : 0; };
   const rest = (S, tk, i0, i1, n) => { const v = []; for (let i = 0; i < n; i++) if (i < i0 || i >= i1) v.push(tk.db[Math.min(tk.db.length - 1, S.idx[i] * 2)]); return v.length ? pct(v, 0.7) : 0; };
   const gain = (lvl(B, emph, b0, b1) - rest(B, emph, b0, b1, nB)) - (lvl(A, flat, a0, a1) - rest(A, flat, a0, a1, nA));
   const share = (a, b, n) => (b - a) / Math.max(1, n - (b - a));
   const stretch = share(b0, b1, nB) / share(a0, a1, nA);
   const tB0 = B.idx[b0] * 0.02, tB1 = B.idx[Math.min(nB - 1, b1)] * 0.02;
-  let before = 0, after = 0;
-  for (let i = 1; i < B.runs.length; i++) {
-    const g0 = B.runs[i - 1][1] / FPS, g1 = B.runs[i][0] / FPS, d = g1 - g0;
-    if (d < 0.15) continue;
-    if (from > 0 && Math.abs(g1 - tB0) < 0.35) before = Math.max(before, d);
-    else if (to < total && (Math.abs(g0 - tB1) < 0.35 || Math.abs(g1 - tB1) < 0.35)) after = Math.max(after, d);
-  }
+  const before = g0 ? g0[1] - g0[0] : 0, after = g1 && g1 !== g0 ? g1[1] - g1[0] : 0;
   const cues = { loud: gain >= 2, long: stretch >= 1.15, pause: before >= 0.15 || after >= 0.15 };
   return { gain, stretch, before, after, cues, pass: cues.loud + cues.long + cues.pause >= 2,
            flat: { t0: A.idx[a0] * 0.02, t1: A.idx[Math.min(nA - 1, a1)] * 0.02 }, emph: { t0: tB0, t1: tB1 } };
@@ -500,6 +536,6 @@ function wav(pcm) {
 }
 
 const API = { SR, HOP, FPS, CFG, Framer, Resampler, framesOf, pct, mean, sd, median, threshold, runsOf, nucleiOf, analyze, sustain,
-  matchPauses, compareEmphasis, sylCount, wordSyl, readNumber, parseMarked, toChunks, toMarked, autoMark, wav };
+  matchPauses, chunkTimes, compareEmphasis, sylCount, wordSyl, readNumber, parseMarked, toChunks, toMarked, autoMark, wav };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.DSP = API;
 })(typeof self !== 'undefined' ? self : this);

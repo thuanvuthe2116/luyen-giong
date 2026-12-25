@@ -10,7 +10,7 @@ const store = { get() { try { return localStorage.getItem(KEY); } catch (e) { re
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); })).catch(() => {});
 navigator.storage?.persist?.().catch(() => {});
 
-let pack = null;
+let pack = null, khoa = null;
 const load = async () => pack ||= await fetch('noi-dung.json').then(r => { if (!r.ok) throw Object.assign(new Error(), { name: 'Net' }); return r.json(); }, () => { throw Object.assign(new Error(), { name: 'Net' }); });
 async function derive(code) {
   const p = await load(), k = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
@@ -18,10 +18,15 @@ async function derive(code) {
 }
 async function decrypt(key) {
   const p = await load(), k = await crypto.subtle.importKey('raw', un64(key), 'AES-GCM', false, ['decrypt']);
-  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(p.iv) }, k, un64(p.du_lieu))));
+  khoa = k; return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(p.iv) }, k, un64(p.du_lieu))));
 }
 function run(content) {
-  self.CONTENT = content; main.replaceChildren(); foot.hidden = false;
+  self.CONTENT = content; self.GIONG = content.GIONG;
+  if (content.GIONG) { const g = content.GIONG.goi, ten = f => `giong-${f}.bin?v=${g[f].v}`; self.KHO_GIONG = {   // giọng mẫu cũng được khóa bằng mã, tải khi cần rồi giữ trong máy
+    async lay(f) { const r = await fetch(ten(f)); if (!r.ok) throw new Error('mạng'); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(g[f].iv) }, khoa, await r.arrayBuffer()); },
+    async co() { try { const c = await caches.open('luyen-giong-tieng'); return (await Promise.all(Object.keys(g).map(f => c.match(ten(f))))).every(Boolean); } catch (e) { return false; } }
+  }; }
+  main.replaceChildren(); foot.hidden = false;
   const s = document.createElement('script'); s.src = 'app.js'; document.body.append(s);
 }
 const foot = document.querySelector('footer');

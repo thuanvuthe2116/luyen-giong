@@ -258,25 +258,26 @@ function recorder(st, h) {
 /* ================= Máy nhắc chữ ================= */
 const chunkHtml = c => c.words.map(w => w.em ? `<mark>${esc(w.w)}</mark>` : esc(w.w)).join(' ').replace(/<\/mark> <mark>/g, ' ');
 class Prompter {
-  constructor(el, chunks, mode, rate) {
+  constructor(el, chunks, mode, rate, at) {
     this.c = chunks; this.mode = mode; this.i = 0; this.over = false;
     const N = chunks.reduce((s, c) => s + c.syl, 0), P = chunks.reduce((s, c) => s + (c.br === 2 ? 0.8 : 0.35), 0), T = N / rate * 60;
     const speak = Math.max(N / 5.6, T - P), k = clamp((T - speak) / P, 0.3, 1.6);
-    this.art = N / speak; let t = 0.4; this.at = chunks.map(c => { const a = t; t += c.syl / this.art; const b = t; t += (c.br === 2 ? 0.8 : 0.35) * k; return [a, b]; });
+    this.art = N / speak; let t = 0.4; this.at = chunks.map(c => { const a = t; t += c.syl / this.art; const b = t; t += (c.br === 2 ? 0.8 : 0.35) * k; return [a, b]; }); if (at) this.at = at;   // có giọng mẫu thì chữ chạy đúng nhịp của mẫu
     let h = '<div class="tp" tabindex="0" aria-label="Máy nhắc chữ"><p>', p = 0;
     chunks.forEach((c, i) => { if (c.para !== p) { h += '</p><p>'; p = c.para; } h += `<span data-i="${i}">${chunkHtml(c)}</span><i class="b${c.br}" data-b="${i}">${c.br === 2 ? 'hít' : '/'}</i> `; });
     el.innerHTML = h + '</p></div>'; this.box = $('.tp', el); this.s = $$('span', el); this.b = $$('i', el);
-    this.box.onclick = e => { const x = e.target.closest('[data-i]'); if (x) this.to(+x.dataset.i); };
+    this.box.onclick = e => { const x = e.target.closest('[data-i]'); if (x) { this.to(+x.dataset.i); this.tap?.(+x.dataset.i); } };
     this.to(0);
   }
   to(i) {
     if (i >= this.c.length) { this.over = true; i = this.c.length - 1; }
     this.i = i; this.sp0 = null; this.s.forEach((e, k) => { e.className = k === i ? 'now' : k < i ? 'past' : ''; });
     const e = this.s[i]; if (e) this.y1 = clamp(e.offsetTop - this.box.offsetTop - this.box.clientHeight * 0.28, 0, this.box.scrollHeight - this.box.clientHeight);
-    if (!rec.busy) { this.y = this.y1; this.box.scrollTop = this.y; }
+    if (!rec.busy && !this.soft) { this.y = this.y1; this.box.scrollTop = this.y; }
   }
+  glide() { this.y = (this.y || 0) + (this.y1 - (this.y || 0)) * 0.2; this.box.scrollTop = this.y; }   // tự cuộn mượt, không phụ thuộc trình duyệt
   tick(live, t) {
-    this.y = (this.y || 0) + (this.y1 - (this.y || 0)) * 0.2; this.box.scrollTop = this.y;   // tự cuộn mượt, không phụ thuộc trình duyệt
+    this.glide();
     if (this.over) return;
     if (this.mode === 'pace') {
       let i = this.at.findIndex(a => t < a[1]); if (i < 0) { this.over = true; i = this.c.length - 1; }
@@ -308,7 +309,80 @@ addEventListener('keydown', e => {
 
 /* ================= Kết quả một lượt ================= */
 let audio = null, audioUrl = null;
-function stopAudio() { audio?.pause(); }
+function stopAudio() { audio?.pause(); gm.stop(); }
+
+/* ================= Giọng mẫu ================= */
+const TIENG = self.GIONG || { clip: {} };
+const gm = {
+  el: new Audio(), n: 0, off: null, url: {}, kho: {},
+  has: id => !!TIENG.clip[id],
+  k: id => clamp(S.target / TIENG.clip[id].r, 0.7, 1.35),   // mẫu luôn đọc ở tốc độ đích bạn đặt
+  dai(id) { const t = TIENG.clip[id].t; return (t[t.length - 1][1] - t[0][0]) / this.k(id); },
+  env(id) { const c = TIENG.clip[id], k = this.k(id); return Float32Array.from({ length: Math.ceil(c.d / k * 100) }, (_, i) => (c.e.charCodeAt(Math.min(c.e.length - 1, Math.floor(i * k / 2))) - 48) / 40); },   // 0 là ngưỡng nói, 1 là mức to nhất
+  goi(f) { return this.kho[f] ||= self.KHO_GIONG.lay(f).catch(e => { delete this.kho[f]; throw e; }); },
+  async src(id) { const c = TIENG.clip[id]; return this.url[id] ||= self.KHO_GIONG ? URL.createObjectURL(new Blob([(await this.goi(c.f)).slice(c.o, c.o + c.n)], { type: 'audio/mpeg' })) : `giong/${id}.mp3`; },
+  stop() { this.n++; this.el.pause(); const f = this.off; this.off = null; f?.(); },
+  async say(list, o = {}) {   // phát lần lượt: {id, a, b} là đoạn của mẫu, {url, a, b} là đoạn của bạn
+    stopAudio(); const my = ++this.n, el = this.el, on = () => my === this.n; this.off = o.off || null;
+    this.im ||= URL.createObjectURL(new Blob([D.wav(new Int16Array(1600))], { type: 'audio/wav' })); el.src = this.im; el.playbackRate = 1; el.play().catch(() => {});   // iPhone chỉ cho phát tiếp khi lệnh đầu đi thẳng từ cú chạm
+    try {
+      for (const x of list) {
+        const url = x.url || await this.src(x.id); if (!on()) return;
+        await new Promise((ok, no) => { el.onloadedmetadata = ok; el.onerror = () => no(new Error('tep')); el.src = url; el.load(); }); if (!on()) return;
+        el.preservesPitch = true; el.playbackRate = x.id ? this.k(x.id) : 1; if (x.a > 0) el.currentTime = x.a;
+        await el.play();
+        while (on() && !el.ended && !(x.b && el.currentTime >= x.b)) { if (el.paused) return this.stop(); o.tick?.(x, el.currentTime); await wait(25); }
+        if (!on()) return; el.pause(); if (x !== list[list.length - 1]) await wait(350); if (!on()) return;
+      }
+    } catch (e) { if (on()) o.fail?.(self.KHO_GIONG ? 'Chưa tải được giọng mẫu. Kiểm tra mạng rồi bấm lại.' : 'Chưa mở được giọng mẫu. Thư mục “giong” phải nằm cạnh app.'); }
+    if (on()) this.stop();
+  }
+};
+hear(gm.el);
+function nutMau(label, list, o = {}) {   // bấm để nghe, bấm lần nữa để dừng
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = label; let on = false;
+  b.onclick = () => {
+    if (on) return gm.stop(); if (rec.busy) return;
+    const l = list(); stopAudio(); on = true; b.textContent = 'Đang mở…'; b.setAttribute('aria-pressed', 'true'); o.start?.();
+    gm.say(l, { tick(x, t) { if (b.textContent !== 'Dừng nghe') b.textContent = 'Dừng nghe'; o.tick?.(x, t); }, fail: m => (o.fail || alertNear.bind(null, b))(m), off() { on = false; b.textContent = label; b.removeAttribute('aria-pressed'); o.off?.(); } });
+  };
+  return b;
+}
+function alertNear(b, m) { const p = document.createElement('p'); p.setAttribute('role', 'alert'); p.className = 'loi'; p.textContent = m; b.parentNode.querySelector('.loi')?.remove(); b.after(p); setTimeout(() => p.remove(), 8000); }
+/* Vẽ giọng mẫu lên dải đường của sân tập trong lúc nghe */
+function theoMau(st) { let e, k, cho; return { start(x) { st.say(''); cho = x.id; e = gm.env(cho); k = gm.k(cho); }, tick(x, t) { if (x.id !== cho) return; st.clock.textContent = mmss(t / k); drawRoad(st.cv, e.subarray(0, Math.round(t / k * 100)), { thr: 0, pk: 1, started: true }); }, off() { st.clock.textContent = '0:00'; drawRoad(st.cv, null, null); } }; }
+
+/* So từng câu của bạn với giọng mẫu */
+function soMau(id, chunks, take, x, m) {
+  const c = TIENG.clip[id], k = gm.k(id), me = D.chunkTimes(chunks, x, m), n = chunks.length, cau = []; let i0 = 0;
+  chunks.forEach((ch, i) => {
+    if (ch.br !== 2 && i < n - 1) return;
+    const A = c.t[i0][0], B = c.t[i][1], a = me[i0][0], b = me[i][1], w = chunks.slice(i0, i + 1).flatMap(q => q.words).map(q => q.w);
+    cau.push({ A, B, a, b, dm: (B - A) / k, db: b - a, nm: i < n - 1 ? (c.t[i + 1][0] - B) / k : null, nb: i < n - 1 ? me[i + 1][0] - b : null, loi: w.slice(0, 7).join(' ') + (w.length > 7 ? '…' : '') }); i0 = i + 1;
+  });
+  cau.forEach(q => { q.v = q.dm / q.db; q.x = q.v > 1.12 ? `Nhanh hơn ${num((q.v - 1) * 100)}%` : q.v < 0.85 ? `Chậm hơn ${num((1 - q.v) * 100)}%` : ''; });
+  const xa = cau.filter(q => q.x).sort((p, q) => Math.abs(Math.log(q.v)) - Math.abs(Math.log(p.v)))[0], hut = cau.flatMap((q, i) => q.nb != null && q.nb < 0.25 ? [i + 1] : []);
+  const el = document.createElement('section'); el.className = 'so';
+  el.innerHTML = `<h2>So với giọng mẫu</h2><p>${xa ? `Lệch nhiều nhất là câu ${cau.indexOf(xa) + 1}: ${xa.x.toLowerCase()} so với mẫu. Nghe lại câu này trước.` : 'Nhịp từng câu của bạn sát với mẫu.'}${hut.length ? ` Bạn nói liền sang câu sau, chưa dừng lấy hơi, ở cuối câu ${hut.join(', ')}.` : ''}</p>
+    <div class="doi"><span>Mẫu</span><canvas role="img" aria-label="Độ to của giọng mẫu theo thời gian"></canvas><span>Bạn</span><canvas role="img" aria-label="Độ to của giọng bạn theo thời gian"></canvas></div><div class="row"></div>
+    <table class="stack"><thead><tr><th>Câu</th><th class="n">Mẫu</th><th class="n">Bạn</th><th>Nhịp của bạn</th><th>Nghỉ sau câu</th><th></th></tr></thead><tbody>${cau.map((q, i) => `<tr><td data-l="Câu ${i + 1}"><span class="stt">${i + 1}. </span>${esc(q.loi)}</td><td class="n" data-l="Mẫu">${num(q.dm, 1)} giây</td><td class="n" data-l="Bạn">${num(q.db, 1)} giây</td><td data-l="Nhịp của bạn">${q.x ? `<span class="chip fix">${q.x}</span>` : '<span class="chip ok">✓ Sát mẫu</span>'}</td><td data-l="Nghỉ sau câu">${q.nb == null ? '–' : `${q.nb < 0.25 ? 'Không nghỉ' : num(q.nb, 1) + ' giây'}, mẫu ${num(q.nm, 1)}`}</td><td class="nut"></td></tr>`).join('')}</tbody></table>
+    <p class="mut">Mẫu được tính ở tốc độ đích ${S.target} âm tiết/phút. App tách câu của bạn theo các chỗ nghỉ nghe được, nên số giây là gần đúng.</p>`;
+  const tr = $$('tbody tr', el), doan = i => { const q = cau[i]; return [{ id, a: Math.max(0, q.A - 0.05), b: q.B + 0.12, i }, { url: audioUrl, a: Math.max(0, q.a - 0.12), b: q.b + 0.15, i }]; };
+  let cur = -1; const o = { tick(p) { if (p.i !== cur) { cur = p.i; tr.forEach((r, j) => r.classList.toggle('now', j === cur)); } }, off() { cur = -1; tr.forEach(r => r.classList.remove('now')); } };
+  tr.forEach((r, i) => r.lastElementChild.append(nutMau('Nghe mẫu rồi nghe bạn', () => doan(i), o)));
+  $('.row', el).append(nutMau('Nghe lần lượt từng câu', () => cau.flatMap((_, i) => doan(i)), o));
+  const cv = $$('canvas', el), E = gm.env(id), dai = Math.max(c.d / k - c.t[0][0] / k, me[n - 1][1] - me[0][0]) + 0.3;
+  const ve = () => cv.forEach((g0, j) => {
+    const W = g0.clientWidth, H = 72, r = Math.min(2, devicePixelRatio || 1); if (!W) return; g0.width = W * r; g0.height = H * r; const g = g0.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
+    const t0 = j ? me[0][0] : c.t[0][0] / k, db = j ? take.db : E, lo = j ? x.thr : 0, hi = j ? x.peak : 1, X = t => t / dai * W, b0 = H - 20;
+    g.fillStyle = css(j ? '--ink' : '--mut'); g.beginPath(); g.moveTo(0, b0);
+    for (let p = 0; p < W; p++) { const a = Math.floor((p / W * dai + t0) * 100), b = Math.max(a + 1, Math.floor(((p + 1) / W * dai + t0) * 100)); let v = -200; for (let q = Math.max(0, a); q < b && q < db.length; q++) v = Math.max(v, db[q]); g.lineTo(p, b0 - clamp((v - lo) / (hi - lo), 0, 1.05) * (b0 - 6)); }
+    g.lineTo(W, b0); g.closePath(); g.fill(); g.fillRect(0, b0, W, 1); g.fillStyle = css('--ink'); g.font = '600 13px "Be Vietnam Pro","Segoe UI",sans-serif'; let xa = -99;
+    cau.forEach((q, i) => { const p = X((j ? q.a : q.A / k) - t0); if (p - xa > 16) { g.fillText(i + 1, p, H - 5); xa = p; } });
+  });
+  new ResizeObserver(ve).observe($('.doi', el));
+  return el;
+}
 const figs = a => `<div class="figs">${a.map(([v, u, l, n]) => `<div><b>${v}${u ? ` <small>${u}</small>` : ''}</b><span>${l}</span><em>${n || ''}</em></div>`).join('')}</div>`;
 
 function profile(el, take, res, pins = [], zone) {
@@ -341,7 +415,7 @@ function player(el, take, prof, title) {
   const r = document.createElement('div'); r.className = 'row'; audio = document.createElement('audio'); audio.controls = true; audio.src = audioUrl;
   const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Giữ bản ghi này';
   b.onclick = async () => { b.disabled = true; try { await vault.put(title, take.pcm); b.textContent = 'Đã giữ trong Nhật ký'; } catch (e) { b.textContent = 'Máy không cho lưu'; } };
-  hear(audio); audio.ontimeupdate = e => prof.head(e.target.currentTime); r.append(audio, b); el.append(r);
+  hear(audio); audio.onplay = () => gm.stop(); audio.ontimeupdate = e => prof.head(e.target.currentTime); r.append(audio, b); el.append(r);
 }
 
 /* Nhận xét theo luật, việc nào làm mất mạch nặng nhất thì xếp trước */
@@ -381,7 +455,7 @@ function showResult(el, take, r, o) {
   const ul = document.createElement('ul'); ul.className = 'adv';
   ul.innerHTML = adv.map(a => `<li><span><span class="chip ${a.k}">${a.k === 'ok' ? '✓ Đạt' : 'Cần sửa'}</span></span><div><h3>${esc(a.t)}</h3><p>${esc(a.s)}</p>${a.no ? `<div class="at">${a.no.map(([n, t]) => `<button type="button" data-t="${t}">Nghe chỗ ${n} (${mmss(t)})</button>`).join('')}</div>` : ''}</div></li>`).join('');
   ul.onclick = e => { const b = e.target.closest('[data-t]'); if (b) p.seek(+b.dataset.t); };
-  w.append(ul); if (o.foot) w.append(o.foot);
+  if (o.so) w.append(o.so); w.append(ul); if (o.foot) w.append(o.foot);
   el.scrollIntoView({ block: 'start' });
 }
 const failed = r => r.ok ? '' : 'Chưa nghe rõ giọng bạn trong lượt này. Nói to hơn hoặc đưa micro lại gần rồi tập lại.';
@@ -501,20 +575,25 @@ V['hoi-dai'] = main => {
 
 /* ---------- Một hơi, một ý ---------- */
 V['hoi-thang'] = main => {
-  const [, sEl, out, hw] = page(main, 'Một hơi, một ý', 'Mỗi bậc là một câu dài hơn. Hít nhanh, nói trọn câu không nghỉ, tiếng cuối vẫn rõ thì lên bậc.', subs(HOI, 'hoi-thang'));
+  const [opt, sEl, out, hw] = page(main, 'Một hơi, một ý', 'Mỗi bậc là một câu dài hơn. Hít nhanh, nói trọn câu không nghỉ, tiếng cuối vẫn rõ thì lên bậc.', subs(HOI, 'hoi-thang'));
   const st = stage(sEl, { prompt: '<div class="big">Câu đầu dài 8 âm tiết. Bậc cao nhất là 28.</div><div class="cue">Khi thấy chữ “Hít”, hít nhanh bằng mũi và miệng. Câu hiện ra thì đọc ngay, nói xong cứ im lặng, app tự chuyển.</div>', go: 'Lên thang' });
+  const cauSo = (lv, k = 0) => (k + new Date().getDate()) % C.LADDER[lv].lines.length;
+  if (gm.has('thang-0-0')) {
+    band(opt, '<div class="row" id="ng"><span>Nghe mẫu câu dài:</span></div>'); const ve = theoMau(st); let old;
+    C.LADDER.forEach((L, i) => { const id = `thang-${i}-${cauSo(i)}`; $('#ng').append(nutMau(L.syl + ' âm tiết', () => [{ id }], { start() { old = st.prompt.innerHTML; st.prompt.innerHTML = `<div class="big">${esc(L.lines[cauSo(i)])}</div><div class="cue">Giọng mẫu đọc trọn câu trong một hơi.</div>`; ve.start({ id }); }, tick: ve.tick, off() { ve.off(); if (!rec.busy) st.prompt.innerHTML = old; }, fail: st.say })); });
+  }
   let lv, miss, a0, ph, txt, hist, lastTake;
-  const ask = () => { ph = 'in'; const L = C.LADDER[lv]; txt = L.lines[(hist.filter(h => h.lv === lv).length + new Date().getDate()) % L.lines.length]; st.prompt.innerHTML = '<div class="count" style="font-size:clamp(48px,8vw,90px)">Hít</div>'; a0 = mic.db.length; };
+  const ask = () => { ph = 'in'; const L = C.LADDER[lv]; so = cauSo(lv, hist.filter(h => h.lv === lv).length); txt = L.lines[so]; st.prompt.innerHTML = '<div class="count" style="font-size:clamp(48px,8vw,90px)">Hít</div>'; a0 = mic.db.length; };
   const judge = l => {
     const L = C.LADDER[lv], b = mic.db.length, take = { db: Float32Array.from(mic.db.slice(a0, b)), son: Float32Array.from(mic.son.slice(a0, b)), noise: r.noise }, x = D.analyze(take, { calib: S.calib });
     if (!x.ok) return ask();
     const brk = x.pauses.filter(p => p.d >= 0.3).length, tail = x.runs[x.runs.length - 1].drop || 0, few = x.sylEst < L.syl * 0.55;
     const why = few ? 'Có vẻ bạn chưa đọc hết câu.' : brk ? `Bị ngắt ${brk} lần giữa câu.` : tail >= D.CFG.fade ? 'Hụt hơi ở mấy tiếng cuối.' : '';
-    hist.push({ lv, syl: L.syl, ok: !why, why, t: x.span }); if (few) hist.pop();
+    hist.push({ lv, so, syl: L.syl, ok: !why, why, t: x.span }); if (few) hist.pop();
     ph = 'say'; sayAt = b; st.prompt.innerHTML = `<div class="big">${why ? esc(why) : 'Trọn hơi.'}</div><div class="cue">${why ? (miss || few ? '' : 'Thử lại bậc này với câu khác.') : lv < C.LADDER.length - 1 ? `Lên bậc ${C.LADDER[lv + 1].syl} âm tiết.` : 'Hết thang!'}</div>`;
     if (why && !few) { if (++miss >= 2) end = true; } else if (!why) { lv++; miss = 0; if (lv >= C.LADDER.length) end = true; }
   };
-  let sayAt = 0, end = false;
+  let sayAt = 0, end = false, so = 0;
   const r = recorder(st, { max: 240, start() { lv = clamp((S.pick.bac || 0) - 1, 0, 3); miss = 0; hist = []; end = false; ask(); },
     tick(l) {
       const n = mic.db.length;
@@ -526,7 +605,8 @@ V['hoi-thang'] = main => {
       if (!hist.length) { st.prompt.innerHTML = '<div class="big">Chưa nghe rõ giọng bạn.</div><div class="cue">Lại gần micro rồi lên thang lại.</div>'; return; }
       const top = Math.max(0, ...hist.filter(h => h.ok).map(h => h.syl)), old = Math.max(0, ...by('hoi-thang').map(s => s.m.rung)); S.pick.bac = Math.max(0, C.LADDER.findIndex(L => L.syl === top)); log('hoi-thang', { rung: top });
       st.prompt.innerHTML = `<div class="big">${top ? `Bạn nói trọn ${top} âm tiết trong một hơi.` : 'Chưa qua bậc đầu, thử lại nhé.'}</div><div class="cue">${top > old && old ? `Cao hơn lần trước ${top - old} âm tiết.` : top >= 20 ? 'Đủ hơi cho hầu hết câu nói trên bục.' : 'Khi soạn bài, đừng để cụm nào dài hơn số này.'}</div>`;
-      out.innerHTML = `<div class="band"><div class="wrap"><h2>Từng bậc</h2><table class="stack"><thead><tr><th>Độ dài câu</th><th>Kết quả</th><th>Thời gian đọc</th></tr></thead><tbody>${hist.map(h => `<tr><td data-l="Độ dài câu">${h.syl} âm tiết</td><td data-l="Kết quả">${h.ok ? '✓ Trọn hơi' : esc(h.why)}</td><td data-l="Thời gian đọc">${num(h.t, 1)} giây</td></tr>`).join('')}</tbody></table></div></div>`;
+      out.innerHTML = `<div class="band"><div class="wrap"><h2>Từng bậc</h2><table class="stack"><thead><tr><th>Độ dài câu</th><th>Kết quả</th><th>Thời gian đọc</th><th>Giọng mẫu</th></tr></thead><tbody>${hist.map(h => `<tr><td data-l="Độ dài câu">${h.syl} âm tiết</td><td data-l="Kết quả">${h.ok ? '✓ Trọn hơi' : esc(h.why)}</td><td data-l="Thời gian đọc">${num(h.t, 1)} giây${gm.has(`thang-${h.lv}-${h.so}`) ? `, mẫu ${num(gm.dai(`thang-${h.lv}-${h.so}`), 1)}` : ''}</td><td data-l="Giọng mẫu" class="nut" data-m="thang-${h.lv}-${h.so}"></td></tr>`).join('')}</tbody></table></div></div>`;
+      $$('[data-m]', out).forEach(e => { if (gm.has(e.dataset.m)) e.append(nutMau('Nghe mẫu', () => [{ id: e.dataset.m }])); });
       $('.wrap', out).append(nextBtn('hoi-thang'));
     } });
   how(hw, 'Cách tập', ['Nhìn trọn câu một thoáng rồi mới cất tiếng.', 'Đọc bằng giọng nói bình thường, không chạy nhanh cho kịp hơi.', 'Dồn chút lực vào ba tiếng cuối.', 'Rớt hai lần ở một bậc thì dừng. Hôm sau app bắt đầu lại gần bậc đó.'], 'Người nghe hiểu theo từng cụm. Khi một ý nằm gọn trong một hơi, bạn không phải hớp hơi giữa cụm và ý không bị cắt đôi.');
@@ -537,7 +617,7 @@ const readable = () => [...C.LIB.flatMap(g => g.items.map(p => ({ id: p.id, g: g
 const grouped = (list, cur) => [...new Set(list.map(x => x.g))].map(g => `<optgroup label="${esc(g)}">${list.filter(x => x.g === g).map(x => `<option value="${esc(x.id)}"${x === cur ? ' selected' : ''}>${esc(x.n)}</option>`).join('')}</optgroup>`).join('');
 const MODES = [['pace', 'Chạy theo nhịp đích'], ['voice', 'Chạy theo giọng tôi'], ['hand', 'Tự bấm']];
 function readRun(st, chunks, mode, o) {
-  let tp; const N = chunks.reduce((s, c) => s + c.syl, 0); const show = () => { tp = new Prompter(st.prompt, chunks, mode(), S.target); }; show();
+  let tp; const N = chunks.reduce((s, c) => s + c.syl, 0); const show = () => { tp = new Prompter(st.prompt, chunks, mode(), S.target, o.at?.()); tp.tap = o.tap; }; show();
   const r = recorder(st, { keep: true, gauge: true, max: o.max || 1800, before() { show(); },
     start() { onSpace = () => tp.to(tp.i + 1); },
     tick(l, t) { tp.tick(l, t); o.tick?.(t); if ((tp.over || tp.i === chunks.length - 1) && l.started && l.sil >= 170 && l.sp > N / 6.5 * 100 * 0.7) r.stop(); },
@@ -546,7 +626,7 @@ function readRun(st, chunks, mode, o) {
       const got = x.nuclei * S.calib / N, full = got > 0.68 && got < 1.5; if (!full) x = D.analyze(take, { calib: S.calib });
       o.done(take, x, full ? D.matchPauses(chunks, x) : null, full);
     } });
-  return { r, show };
+  return { r, show, get tp() { return tp; } };
 }
 V['nhip'] = main => {
   const [opt, sEl, out, hw] = page(main, 'Đọc theo dấu ngắt', 'Dấu “/” là ngắt nhẹ, “hít” là dừng hẳn để lấy hơi. Từ gạch chân là từ cần nhấn.', subs(NHIP, 'nhip'));
@@ -554,20 +634,28 @@ V['nhip'] = main => {
   const ui = () => {
     band(opt, `<div class="row end"><label style="flex:1 1 240px">Bài đọc<select id="pp">${grouped(list, cur)}</select></label><label style="flex:1 1 240px"><span>Tốc độ đích: <b id="tv">${S.target}</b> âm tiết/phút</span><input type="range" id="tg" min="150" max="270" step="5" value="${S.target}"></label></div><div class="row"><div class="seg">${MODES.map(([k, n]) => `<button type="button" data-m="${k}" aria-pressed="${k === mode}">${n}</button>`).join('')}</div>${cur.note ? `<small>${esc(cur.note)}</small>` : ''}</div>`);
     $('#pp').onchange = e => pick(list.find(x => x.id === e.target.value));
-    $('#tg').oninput = e => { S.target = +e.target.value; $('#tv').textContent = S.target; }; $('#tg').onchange = () => { save(); if (!rec.busy) run.show(); };
+    $('#tg').oninput = e => { S.target = +e.target.value; $('#tv').textContent = S.target; }; $('#tg').onchange = () => { save(); if (rec.busy) return; gm.stop(); run.show(); };
     $$('[data-m]', opt).forEach(b => b.onclick = () => { if (rec.busy) return; mode = b.dataset.m; S.pick.mode = mode; save(); ui(); });
   };
-  const pick = x => { cur = x; S.pick.nhip = x.id; save(); out.innerHTML = ''; ui(); mk(); };
+  const pick = x => { gm.stop(); cur = x; S.pick.nhip = x.id; save(); out.innerHTML = ''; ui(); mk(); };
   const foot = () => { const f = nextBtn('nhip'), nx = list[list.indexOf(cur) + 1]; if (nx && nx.g === cur.g) { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Đọc tiếp: ' + nx.n; b.onclick = () => { pick(nx); main.scrollIntoView(); }; f.append(b); } return f; };
   let st; const mk = () => {
     const ch = D.toChunks(D.parseMarked(cur.src)); st = stage(sEl, { go: 'Bắt đầu đọc', again: 'Đọc lại' });
-    run = readRun(st, ch, () => mode, { done(take, x, m, full) {
+    const id = cur.id, c = TIENG.clip[id]; let tu = 0;
+    const tap = i => { if (rec.busy || !c) return; tu = i; if (nghe?.getAttribute('aria-pressed')) gm.el.currentTime = c.t[i][0]; };
+    run = readRun(st, ch, () => mode, { tap, at: () => { if (!c) return; const k = gm.k(id); return c.t.map(([a, b]) => [a / k + 0.3, b / k + 0.3]); }, done(take, x, m, full) {
       log('nhip', { ...core(x), hit: m ? +(m.hit / Math.max(1, m.planned) * 100).toFixed(0) : null, pid: cur.id });
-      showResult(out, take, x, { figs: [figRate(x), m ? [`${m.hit}/${m.planned}`, '', 'Dấu ngắt khớp với giọng', m.extra.length ? `${m.extra.length} chỗ ngắt giữa cụm` : 'Không ngắt giữa cụm'] : figRest(x), figFade(x), figRest(x)].slice(0, m ? 4 : 3), match: m, chunks: ch, name: 'Đọc: ' + cur.n, title: full ? 'Kết quả lượt này' : 'Bạn dừng giữa bài, đây là phần đã đọc', foot: foot() });
+      showResult(out, take, x, { figs: [figRate(x), m ? [`${m.hit}/${m.planned}`, '', 'Dấu ngắt khớp với giọng', m.extra.length ? `${m.extra.length} chỗ ngắt giữa cụm` : 'Không ngắt giữa cụm'] : figRest(x), figFade(x), figRest(x)].slice(0, m ? 4 : 3), match: m, chunks: ch, so: c && m ? soMau(id, ch, take, x, m) : null, name: 'Đọc: ' + cur.n, title: full ? 'Kết quả lượt này' : 'Bạn dừng giữa bài, đây là phần đã đọc', foot: foot() });
     } });
+    let nghe = null; if (!c) return;
+    const ve = theoMau(st); let at = -1;
+    nghe = nutMau('Nghe mẫu', () => [{ id, a: tu ? c.t[tu][0] : 0 }], { start() { ve.start({ id }); at = -1; run.tp.soft = true; st.el.scrollIntoView({ block: 'start' }); }, fail: st.say,
+      tick(x, t) { const tp = run.tp; let i = c.t.findIndex(q => t < q[0] - 0.05); i = (i < 0 ? c.t.length : i) - 1; if (i < 0) i = 0; if (i !== at) tp.to(at = i); tp.b.forEach((e, j) => e.classList.toggle('on', j === i && t > c.t[i][1])); tp.glide(); ve.tick(x, t); },
+      off() { const tp = run.tp; tu = 0; tp.soft = false; tp.b.forEach(e => e.classList.remove('on')); tp.to(0); ve.off(); } });
+    st.x.append(nghe);
   };
   ui(); mk();
-  how(hw, 'Cách tập', ['Lượt một để máy chạy theo nhịp đích, bạn bám theo.', 'Lượt hai chuyển sang “Chạy theo giọng tôi” và giữ nguyên nhịp vừa rồi.', 'Đến chữ “hít” thì dừng hẳn, ngậm miệng, hít xong mới nói tiếp.', 'Nghe lại những chỗ được đánh số trên trắc dọc.'], 'Giữ nhịp là biết chỗ nào được nghỉ, không phải nói đều như máy. Khi chỗ nghỉ đã định sẵn, bạn không bị cuốn theo tốc độ của cơn hồi hộp.');
+  how(hw, 'Cách tập', ['Bấm “Nghe mẫu”, mắt theo chữ, để ý chỗ mẫu dừng. Chạm vào một cụm để nghe từ cụm đó.', 'Lượt một để máy chạy theo nhịp đích, bạn bám theo.', 'Lượt hai chuyển sang “Chạy theo giọng tôi” và giữ nguyên nhịp vừa rồi.', 'Đến chữ “hít” thì dừng hẳn, ngậm miệng, hít xong mới nói tiếp.', 'Xem bảng “So với giọng mẫu”, nghe lại câu lệch nhiều nhất rồi đọc lại bài.'], 'Giữ nhịp là biết chỗ nào được nghỉ, không phải nói đều như máy. Khi chỗ nghỉ đã định sẵn, bạn không bị cuốn theo tốc độ của cơn hồi hộp.');
 };
 
 /* ---------- Thư viện bài đọc ---------- */
@@ -578,10 +666,10 @@ V['nhip-thu-vien'] = main => {
   const sylOf = p => D.toChunks(D.parseMarked(p.text)).reduce((a, c) => a + c.syl, 0), len = n => mmss(n / S.target * 60), all = C.LIB.flatMap(g => g.items), n = Object.fromEntries(all.map(p => [p.id, sylOf(p)])), sel = new Set();
   const state = p => { const a = by('nhip').filter(s => s.m.pid === p.id), h = a.map(s => s.m.hit).filter(x => x != null); return a.length ? `<span class="chip ok">✓ Đã đọc ${a.length} lần${h.length ? `, khớp nhịp ${Math.max(...h)}%` : ''}</span>` : ''; };
   const show = t => t.replace(/\s*\/\/\s*/g, ' ').replace(/\s\/\s/g, ' ').split('\n').map(l => `<p>${esc(l.trim()).replace(/\*([^*]+)\*/g, '<b>$1</b>')}</p>`).join('');
-  main.innerHTML = `<div class="band"><div class="wrap">${subs(NHIP, 'nhip-thu-vien')}<h1>Thư viện bài đọc</h1><p>Bấm Luyện để đọc từng bài. Đánh dấu vài bài rồi ghép lại, bạn có ngay một bài nói để diễn tập.</p>
+  main.innerHTML = `<div class="band"><div class="wrap">${subs(NHIP, 'nhip-thu-vien')}<h1>Thư viện bài đọc</h1><p>Bấm Luyện để đọc từng bài. Đánh dấu vài bài rồi ghép lại, bạn có ngay một bài nói để diễn tập.</p><p class="mut">Giọng mẫu do máy đọc, chạy theo tốc độ đích bạn đặt (đang là ${S.target} âm tiết/phút).</p><div id="taisan" class="row" hidden></div>
     <div class="row">${C.LIB.map(g => `<a href="#nhip-thu-vien" data-jump="${g.id}">${esc(g.name)}, ${g.items.length} bài</a>`).join('')}</div></div></div>
     ${C.LIB.map(g => { const t = g.items.reduce((a, p) => a + n[p.id], 0); return `<div class="band" id="lib-${g.id}"><div class="wrap"><div class="row" style="justify-content:space-between"><h2>${esc(g.name)}</h2><button type="button" class="link" data-all="${g.id}">Chọn cả nhóm, khoảng ${len(t)} phút</button></div><p>${esc(g.note)}</p>
-      <div class="list lib">${g.items.map((p, i) => `<div><label><input type="checkbox" data-sel="${p.id}"><span><b>${g.id === 'ppa' ? i + 1 + '. ' : ''}${esc(p.name)}</b><small>${n[p.id]} âm tiết, khoảng ${len(n[p.id])} phút.${p.src ? ' ' + esc(p.src) + '.' : ''}</small></span></label><div class="row">${state(p)}<button type="button" data-read="${p.id}">Luyện</button></div><details><summary>Xem lời</summary>${show(p.text)}</details></div>`).join('')}</div></div></div>`; }).join('')}
+      <div class="list lib">${g.items.map((p, i) => `<div><label><input type="checkbox" data-sel="${p.id}"><span><b>${g.id === 'ppa' ? i + 1 + '. ' : ''}${esc(p.name)}</b><small>${n[p.id]} âm tiết, khoảng ${len(n[p.id])} phút.${p.src ? ' ' + esc(p.src) + '.' : ''}</small></span></label><div class="row">${state(p)}<span class="nghe" data-nghe="${p.id}"></span><button type="button" data-read="${p.id}">Luyện</button></div><details><summary>Xem lời</summary>${show(p.text)}</details></div>`).join('')}</div></div></div>`; }).join('')}
     <div class="tray" hidden><div class="wrap"><span aria-live="polite"></span><div class="row"><button type="button" class="pri" id="join">Ghép thành bài diễn tập</button><button type="button" id="none">Bỏ chọn</button></div></div></div>`;
   const tray = $('.tray', main), boxes = $$('[data-sel]', main), chosen = () => all.filter(p => sel.has(p.id));
   const sum = () => { boxes.forEach(b => b.checked = sel.has(b.dataset.sel)); tray.hidden = !sel.size; $('span', tray).textContent = `Đã chọn ${sel.size} bài, khoảng ${len(chosen().reduce((a, p) => a + n[p.id], 0))} phút ở nhịp ${S.target}.`; };
@@ -589,6 +677,13 @@ V['nhip-thu-vien'] = main => {
   $$('[data-all]', main).forEach(b => b.onclick = () => { const it = C.LIB.find(g => g.id === b.dataset.all).items, full = it.every(p => sel.has(p.id)); it.forEach(p => sel[full ? 'delete' : 'add'](p.id)); sum(); });
   $$('[data-jump]', main).forEach(b => b.onclick = e => { e.preventDefault(); $('#lib-' + b.dataset.jump).scrollIntoView(); });
   $$('[data-read]', main).forEach(b => b.onclick = () => { S.pick.nhip = b.dataset.read; save(); location.hash = 'nhip'; });
+  $$('[data-nghe]', main).forEach(e => { if (gm.has(e.dataset.nghe)) e.replaceWith(nutMau('Nghe mẫu', () => [{ id: e.dataset.nghe }])); else e.remove(); });
+  if (self.KHO_GIONG) (async () => {
+    const box = $('#taisan'), g = Object.keys(TIENG.goi), mb = g.reduce((a, f) => a + TIENG.goi[f].n, 0) / 1e6, xong = () => { box.innerHTML = '<span class="mut">✓ Giọng mẫu đã nằm trong máy, mất mạng vẫn nghe được.</span>'; }; box.hidden = false;
+    if (await KHO_GIONG.co()) return xong();
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = `Tải sẵn để nghe khi mất mạng, ${num(mb, 1)} MB`; box.append(b);
+    b.onclick = async () => { b.disabled = true; try { for (let i = 0; i < g.length; i++) { b.textContent = `Đang tải ${i + 1}/${g.length}…`; await gm.goi(g[i]); } xong(); } catch (e) { b.disabled = false; b.textContent = 'Chưa tải xong, bấm để thử lại'; } };
+  })();
   $('#none').onclick = () => { sel.clear(); sum(); };
   $('#join').onclick = () => { const p = chosen(), k = p.reduce((a, x) => a + n[x.id], 0), g = C.LIB.find(g => g.items.length === p.length && g.items.every(x => sel.has(x.id))); const sc = { id: uid(), title: g ? g.name : p.length > 1 ? `${p[0].name} và ${p.length - 1} bài khác` : p[0].name, limit: Math.max(1, Math.ceil(k / S.target * 1.25)), src: p.map(x => x.text).join('\n') }; S.scripts.unshift(sc); S.pick.sc = sc.id; save(); openRun = true; location.hash = 'dien-tap'; };
 };
@@ -597,10 +692,11 @@ V['nhip-thu-vien'] = main => {
 V['nhan'] = main => {
   const [opt, sEl, out, hw] = page(main, 'Đọc đều, đọc nhấn', 'Đọc cùng một câu hai lần: lần đầu phẳng, lần sau nhấn từ khóa. App so hai lần của chính bạn.');
   const n0 = by('nhan').length, all = C.EMPH.flatMap((e, i) => e.k.map((k, j) => [i, j])); all.sort((a, b) => a[1] - b[1]);
-  let c = n0 % all.length, flat = null; const cur = () => { const [i, j] = all[c], e = C.EMPH[i]; return { s: e.s, kw: e.k[j][0], why: e.k[j][1] }; };
+  let c = n0 % all.length, flat = null; const cur = () => { const [i, j] = all[c], e = C.EMPH[i]; return { s: e.s, kw: e.k[j][0], why: e.k[j][1], id: `nhan-${i}`, idk: `nhan-${i}-${j}` }; };
   const st = stage(sEl, { go: 'Lượt 1: đọc đều', again: 'Lượt 1: đọc đều' });
   const paint = () => { const q = cur(), a = q.s.indexOf(q.kw); st.prompt.innerHTML = flat ? `<div class="big">${esc(q.s.slice(0, a))}<mark>${esc(q.kw)}</mark>${esc(q.s.slice(a + q.kw.length))}</div><div class="cue">Lặng một nhịp trước từ gạch chân, rồi nói từ đó chậm và chắc hơn. ${esc(q.why)}</div>` : `<div class="big">${esc(q.s)}</div><div class="cue">Lượt này đọc thật phẳng, chưa nhấn từ nào.</div>`; st.label = flat ? 'Lượt 2: đọc nhấn' : 'Lượt 1: đọc đều'; st.btn.textContent = st.label; };
-  const bar = () => { band(opt, `<div class="row"><button type="button" id="nx">Câu khác</button>${flat ? '<button type="button" id="re">Đọc lại lượt đều</button>' : ''}<span class="mut">Câu ${c + 1}/${all.length}</span></div>`); $('#nx').onclick = () => { if (rec.busy) return; c = (c + 1) % all.length; flat = null; out.innerHTML = ''; paint(); bar(); }; if (flat) $('#re').onclick = () => { if (rec.busy) return; flat = null; paint(); bar(); }; };
+  const bar = () => { band(opt, `<div class="row"><button type="button" id="nx">Câu khác</button>${flat ? '<button type="button" id="re">Đọc lại lượt đều</button>' : ''}<span class="mut">Câu ${c + 1}/${all.length}</span></div>`); $('#nx').onclick = () => { if (rec.busy) return; gm.stop(); c = (c + 1) % all.length; flat = null; out.innerHTML = ''; paint(); bar(); }; if (flat) $('#re').onclick = () => { if (rec.busy) return; gm.stop(); flat = null; paint(); bar(); }; };
+  if (gm.has('nhan-0')) { const ve = theoMau(st), id = () => flat ? cur().idk : cur().id; st.x.append(nutMau('Nghe mẫu', () => [{ id: id() }], { start: () => ve.start({ id: id() }), tick: ve.tick, off: ve.off, fail: st.say })); }
   const r = recorder(st, { keep: true, max: 25, tick(l) { if (l.started && l.sil >= 110 && l.sp > D.sylCount(cur().s) / 7 * 100 * 0.6) r.stop(); },
     done(take) {
       const q = cur(), N = D.sylCount(q.s), x = D.analyze(take, { syl: N }); if (!x.ok || x.nuclei * S.calib < N * 0.5) { st.say(x.ok ? 'Có vẻ bạn chưa đọc hết câu. Đọc lại lượt này.' : failed(x)); paint(); return; }
@@ -612,11 +708,12 @@ V['nhan'] = main => {
       const adv = [chip(m.cues.pause, m.cues.pause ? `Có khoảng lặng ${num(gap, 1)} giây ${m.before >= m.after ? 'trước' : 'sau'} từ khóa` : 'Chưa có khoảng lặng quanh từ khóa', m.cues.pause ? 'Khoảng lặng báo cho người nghe: phần quan trọng ở đây.' : 'Ngừng khoảng nửa giây ngay trước từ khóa. Đây là cách nhấn dễ nhất.'),
         chip(m.cues.long, m.cues.long ? `Từ khóa dài gấp ${num(m.stretch, 2)} lần lượt đều` : 'Từ khóa chưa được kéo dài', m.cues.long ? 'Người nghe kịp ghi nhận.' : 'Nói chậm riêng từ khóa, phần còn lại giữ nguyên tốc độ.'),
         chip(m.cues.loud, m.cues.loud ? `Từ khóa to hơn ${num(m.gain, 1)} dB so với lượt đều` : 'Từ khóa chưa to hơn', m.cues.loud ? 'Độ to vừa đủ để nổi lên.' : 'Đẩy thêm hơi từ bụng vào từ khóa. Đừng lên giọng, vì dễ làm sai dấu thanh.')].sort((a, b) => (a.k === 'fix' ? 0 : 1) - (b.k === 'fix' ? 0 : 1));
-      const f = document.createElement('div'); f.className = 'row'; f.innerHTML = '<button type="button" class="pri">Câu tiếp</button>'; f.firstChild.onclick = () => { $('#nx').click(); main.scrollIntoView(); }; if (n0 + 3 <= by('nhan').length) f.append(nextBtn('nhan'));
-      showResult(out, take, x, { title: m.pass ? `Nghe rõ từ khóa “${esc(q.kw)}”` : `Từ khóa “${esc(q.kw)}” chưa nổi lên`, figs: [[num(gap, 1), 'giây', 'Lặng quanh từ khóa', 'Đạt từ 0,15 giây'], ['×' + num(m.stretch, 2), '', 'Độ dài so với lượt đều', 'Đạt từ 1,15 lần'], [(m.gain >= 0 ? '+' : '−') + num(Math.abs(m.gain), 1), 'dB', 'Độ to so với lượt đều', 'Đạt từ 2 dB']], adv, zone: m.emph, name: 'Nhấn: ' + q.kw, foot: f });
+      const f = document.createElement('div'); f.className = 'row'; f.innerHTML = '<button type="button" class="pri">Câu tiếp</button>'; f.firstChild.onclick = () => { $('#nx').click(); main.scrollIntoView(); }; if (gm.has(q.idk)) f.append(nutMau('Nghe mẫu rồi nghe bạn', () => [{ id: q.idk }, { url: audioUrl }])); if (n0 + 3 <= by('nhan').length) f.append(nextBtn('nhan'));
+      const z = TIENG.clip[q.idk]?.z, moc = (t, u) => z ? `Mẫu ${t}, ${u}` : u[0].toUpperCase() + u.slice(1);
+      showResult(out, take, x, { title: m.pass ? `Nghe rõ từ khóa “${esc(q.kw)}”` : `Từ khóa “${esc(q.kw)}” chưa nổi lên`, figs: [[num(gap, 1), 'giây', 'Lặng quanh từ khóa', moc(num(z?.[0], 1), 'đạt từ 0,15 giây')], ['×' + num(m.stretch, 2), '', 'Độ dài so với lượt đều', moc('×' + num(z?.[1], 2), 'đạt từ 1,15 lần')], [(m.gain >= 0 ? '+' : '−') + num(Math.abs(m.gain), 1), 'dB', 'Độ to so với lượt đều', moc('+' + num(z?.[2], 1), 'đạt từ 2 dB')]], adv, zone: m.emph, name: 'Nhấn: ' + q.kw, foot: f });
     } });
   paint(); bar();
-  how(hw, 'Cách tập', ['Lượt một đọc phẳng để làm mốc so sánh.', 'Lượt hai chỉ nhấn đúng từ gạch chân, các từ khác giữ nguyên.', 'Dùng ít nhất hai trong ba cách: lặng trước, kéo dài, nói to hơn.', 'Thử từ khóa khác trong cùng câu để thấy ý thay đổi.'], 'Tiếng Việt có dấu thanh, lên giọng tùy tiện có thể làm từ nghe thành nghĩa khác. Vì vậy app tập nhấn bằng khoảng lặng, độ dài và độ to. Nghiên cứu ngữ âm về nhấn trong tiếng Việt cũng ghi nhận vai trò của độ dài và độ to, bên cạnh cao độ.');
+  how(hw, 'Cách tập', ['Bấm “Nghe mẫu” trước mỗi lượt: mẫu đọc phẳng ở lượt một, đọc nhấn ở lượt hai.', 'Lượt một đọc phẳng để làm mốc so sánh.', 'Lượt hai chỉ nhấn đúng từ gạch chân, các từ khác giữ nguyên.', 'Dùng ít nhất hai trong ba cách: lặng trước, kéo dài, nói to hơn.', 'Thử từ khóa khác trong cùng câu để thấy ý thay đổi.'], 'Tiếng Việt có dấu thanh, lên giọng tùy tiện có thể làm từ nghe thành nghĩa khác. Vì vậy app tập nhấn bằng khoảng lặng, độ dài và độ to. Nghiên cứu ngữ âm về nhấn trong tiếng Việt cũng ghi nhận vai trò của độ dài và độ to, bên cạnh cao độ.');
 };
 
 /* ---------- Nói theo bốn ý ---------- */
@@ -806,9 +903,10 @@ V['cach-do'] = main => {
       ['Chỗ ngân dài', 'Âm giữ nguyên cao độ và âm sắc. Có thể là “ờ”, “à”, cũng có thể là từ bạn cố ý kéo dài.', 'Từ 0,45 giây'],
       ['Độ nhấn', 'So từ khóa ở lượt nhấn với chính nó ở lượt đọc đều.', 'Đạt 2 trong 3: lặng 0,15 giây, dài 1,15 lần, to 2 dB']].map(row).join('')}</tbody></table>
     <h2>Đích 210 âm tiết/phút từ đâu ra</h2><p>Nghiên cứu của Pellegrino, Coupé và Marsico (2011) đo được người Việt đọc thành tiếng ở tốc độ bình thường khoảng 5,22 âm tiết/giây, không tính khoảng lặng trên 0,15 giây. App lấy chậm hơn một chút, khoảng 4,4 âm tiết/giây, và dành 20% thời gian để nghỉ: 4,4 × 60 × 0,8 ≈ 211. Đây là cách ước lượng của app cho người nói trước đám đông. Phòng lớn, nhiều vang hoặc nhiều số liệu thì nên chậm hơn.</p>
+    ${Object.keys(TIENG.clip).length ? `<h2>Giọng mẫu và phần so sánh</h2><p>Giọng mẫu là giọng máy, giọng nam miền Bắc “Minh Đức” của bộ VieNeu-TTS v3 Turbo. Mỗi câu được nghe lại bằng một bộ nhận dạng tiếng Việt để tìm chỗ đọc sai chữ, rồi chỗ ngắt được đặt về khoảng 0,35 giây ở dấu “/” và 0,8 giây ở dấu “hít”. Ở lượt đọc nhấn, từ khóa của mẫu được app kéo dài và tăng độ to để dễ nhận ra.</p><p>App so nhịp, thời gian từng câu và chỗ nghỉ của bạn với mẫu, không chấm phát âm. Từ vay mượn được đọc theo lối quen dùng: bitum là “bi tum”, polymer là “pô li me”, PPA là “pê pê a”. Mẫu dùng để tham khảo nhịp, bạn không cần bắt chước giọng.</p>` : ''}
     <h2>Những gì app không đo được</h2><ul><li>Phát âm đúng hay sai, giọng vùng miền, nội dung hay hoặc dở.</li><li>Ánh mắt, dáng đứng, cử chỉ.</li><li>Độ to thật ở cuối phòng. App chỉ so giọng bạn với chính nó trong cùng một lượt.</li><li>Khi phòng ồn hoặc micro tự chỉnh âm lượng (hay gặp ở điện thoại, tai nghe không dây), phần hụt hơi và độ nhấn kém chính xác.</li></ul>
     <p>Nếu bạn khàn tiếng kéo dài hoặc đau khi nói, hãy ngừng tập và đi khám tai mũi họng.</p>
-    <h2>Nguồn</h2><ol><li>F. Pellegrino, C. Coupé và E. Marsico, “A cross-language perspective on speech information rate,” <i>Language</i>, tập 87, số 3, tr. 539–558, 2011. Số 5,22 ± 0,08 ở Bảng 1.</li><li>S. Jannedy, “Prosodic focus in Vietnamese,” <i>Interdisciplinary Studies on Information Structure</i>, tập 8, tr. 209–230, 2007. Khảo sát thăm dò về cao độ, độ dài và độ to khi nhấn trong tiếng Việt.</li><li>Howe và Dwyer (2007), <i>Basic Communication Course Annual</i>, tập 19: nhóm sinh viên tập thở bụng giảm lo lắng qua các lần nói. Mới đối chiếu ở phần tóm tắt, chưa đọc toàn văn.</li><li>Số liệu mặt đường mát trong bài đọc: lấy từ đề cương đề tài của bạn.</li></ol></div></div>`;
+    <h2>Nguồn</h2><ol><li>F. Pellegrino, C. Coupé và E. Marsico, “A cross-language perspective on speech information rate,” <i>Language</i>, tập 87, số 3, tr. 539–558, 2011. Số 5,22 ± 0,08 ở Bảng 1.</li><li>S. Jannedy, “Prosodic focus in Vietnamese,” <i>Interdisciplinary Studies on Information Structure</i>, tập 8, tr. 209–230, 2007. Khảo sát thăm dò về cao độ, độ dài và độ to khi nhấn trong tiếng Việt.</li><li>Howe và Dwyer (2007), <i>Basic Communication Course Annual</i>, tập 19: nhóm sinh viên tập thở bụng giảm lo lắng qua các lần nói. Mới đối chiếu ở phần tóm tắt, chưa đọc toàn văn.</li><li>Giọng mẫu: VieNeu-TTS v3 Turbo của Phạm Nguyễn Ngọc Bảo, giấy phép Apache 2.0, huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo.</li><li>Số liệu mặt đường mát trong bài đọc: lấy từ đề cương đề tài của bạn.</li></ol></div></div>`;
 };
 
 /* ================= Điều hướng ================= */
@@ -823,5 +921,5 @@ addEventListener('hashchange', go);
 $('#micoff').onclick = () => { rec.kill(); mic.close(); };
 addEventListener('pagehide', () => mic.close());
 go(); cloud.init();
-self.LG = { S, mic, rec };
+self.LG = { S, mic, rec, gm };
 }
