@@ -1,5 +1,5 @@
 /* Giữ sẵn toàn bộ app trong máy để mở được khi mất mạng. */
-const V = 'luyen-giong-3f73235a97', FONT = 'luyen-giong-phong', TIENG = 'luyen-giong-tieng', FILES = ["./","app.js","dsp.js","icon-180.png","icon-192.png","icon-512.png","index.html","khoa.js","manifest.webmanifest","noi-dung.json","style.css"];
+const V = 'luyen-giong-b9e34e9bd3', FONT = 'luyen-giong-phong', TIENG = 'luyen-giong-tieng', FILES = ["./","app.js","dsp.js","icon-180.png","icon-192.png","icon-512.png","index.html","khoa.js","manifest.webmanifest","noi-dung.json","style.css"];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('luyen-giong-') && n !== V && n !== FONT && n !== TIENG).map(n => caches.delete(n)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

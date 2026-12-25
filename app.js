@@ -352,15 +352,30 @@ function alertNear(b, m) { const p = document.createElement('p'); p.setAttribute
 /* Vẽ giọng mẫu lên dải đường của sân tập trong lúc nghe */
 function theoMau(st) { let e, k, cho; return { start(x) { st.say(''); cho = x.id; e = gm.env(cho); k = gm.k(cho); }, tick(x, t) { if (x.id !== cho) return; st.clock.textContent = mmss(t / k); drawRoad(st.cv, e.subarray(0, Math.round(t / k * 100)), { thr: 0, pk: 1, started: true }); }, off() { st.clock.textContent = '0:00'; drawRoad(st.cv, null, null); } }; }
 
+/* Điểm trên thang 10 so với giọng mẫu: con số lớn, từng phần cộng lại đúng bằng điểm, và chỗ đang mất nhiều điểm nhất */
+const PHAN = { nhip: 'Nhịp từng câu', ngat: 'Ngắt đúng chỗ', nghi: 'Nghỉ lấy hơi cuối câu', hoi: 'Giữ hơi cuối cụm', lang: 'Lặng quanh từ khóa', dai: 'Kéo dài từ khóa', to: 'Độ to của từ khóa' };
+const khongCham = t => { const p = document.createElement('p'); p.textContent = t; return p; };
+const so1 = v => num(v, v % 1 ? 1 : 0);
+function bangDiem(z, loi, cu, ghi) {
+  const el = document.createElement('section'); el.className = 'diem'; el.setAttribute('aria-label', 'Điểm so với giọng mẫu');
+  el.innerHTML = `<div class="to10"><b>${so1(z.d)}</b><span>/10</span><em>so với giọng mẫu</em></div><div><ul>${z.parts.map(p => `<li><span>${PHAN[p.k]}</span><i><u style="width:${p.d / p.max * 100}%"></u></i><b>${so1(p.d)}/${p.max}</b></li>`).join('')}</ul><p>${loi}${cu ? ` Cao nhất trước đây ở bài này: ${so1(cu)}.` : ''}</p>${ghi ? `<p class="mut">${ghi}</p>` : ''}</div>`;
+  return el;
+}
+function loiDiem(z, cau, m, x) {   // nói rõ phần mất nhiều điểm nhất
+  const p = [...z.parts].sort((a, b) => (b.max - b.d) - (a.max - a.d))[0], mat = p.max - p.d; if (mat < 0.35) return 'Bạn đọc rất sát mẫu.';
+  const so = a => a.length > 4 ? a.slice(0, 4).join(', ') + '…' : a.join(', ');
+  if (p.k === 'nhip') { const v = cau.reduce((s, q) => s + q.dm, 0) / cau.reduce((s, q) => s + q.db, 0), l = cau.map((q, i) => [Math.abs(Math.log(q.v)), i + 1, q.v]).sort((a, b) => b[0] - a[0])[0], nh = v => v > 1 ? `nhanh hơn ${num((v - 1) * 100)}%` : `chậm hơn ${num((1 - v) * 100)}%`;
+    return `Mất nhiều điểm nhất ở nhịp: ${Math.abs(Math.log(v)) > 0.1 ? `cả bài ${nh(v)} so với mẫu.` : `câu ${l[1]} ${nh(l[2])} so với mẫu.`}`; }
+  if (p.k === 'ngat') return `Mất nhiều điểm nhất ở chỗ ngắt: ${[m.missed.length ? `bỏ qua ${m.missed.length} dấu ngắt` : '', m.extra.length ? `ngắt giữa cụm ${m.extra.length} chỗ` : ''].filter(Boolean).join(', ')}.`;
+  if (p.k === 'nghi') { const q = cau.map((c, i) => [c, i + 1]).filter(([c]) => c.nb != null), a = q.filter(([c]) => c.nb < 0.6 * c.nm).map(y => y[1]), b = q.filter(([c]) => c.nb > 1.8 * c.nm).map(y => y[1]); return `Mất nhiều điểm nhất ở chỗ nghỉ cuối câu: ${[a.length ? `sau câu ${so(a)} nghỉ quá ngắn` : '', b.length ? `sau câu ${so(b)} nghỉ quá lâu` : ''].filter(Boolean).join(', ')}.`; }
+  return `Mất nhiều điểm nhất ở giữ hơi: ${x.fades.length}/${x.fadeBase} cụm hụt hơi ở tiếng cuối.`;
+}
+
 /* So từng câu của bạn với giọng mẫu */
-function soMau(id, chunks, take, x, m) {
-  const c = TIENG.clip[id], k = gm.k(id), me = D.chunkTimes(chunks, x, m), n = chunks.length, cau = []; let i0 = 0;
-  chunks.forEach((ch, i) => {
-    if (ch.br !== 2 && i < n - 1) return;
-    const A = c.t[i0][0], B = c.t[i][1], a = me[i0][0], b = me[i][1], w = chunks.slice(i0, i + 1).flatMap(q => q.words).map(q => q.w);
-    cau.push({ A, B, a, b, dm: (B - A) / k, db: b - a, nm: i < n - 1 ? (c.t[i + 1][0] - B) / k : null, nb: i < n - 1 ? me[i + 1][0] - b : null, loi: w.slice(0, 7).join(' ') + (w.length > 7 ? '…' : '') }); i0 = i + 1;
-  });
-  cau.forEach(q => { q.v = q.dm / q.db; q.x = q.v > 1.12 ? `Nhanh hơn ${num((q.v - 1) * 100)}%` : q.v < 0.85 ? `Chậm hơn ${num((1 - q.v) * 100)}%` : ''; });
+const soCau = (id, chunks, x, m) => D.pairSentences(chunks, TIENG.clip[id].t, gm.k(id), D.chunkTimes(chunks, x, m));
+function soMau(id, chunks, take, x, cau) {
+  const c = TIENG.clip[id], k = gm.k(id);
+  cau.forEach(q => { const w = chunks.slice(q.i0, q.i + 1).flatMap(y => y.words).map(y => y.w); q.loi = w.slice(0, 7).join(' ') + (w.length > 7 ? '…' : ''); q.x = q.v > 1.12 ? `Nhanh hơn ${num((q.v - 1) * 100)}%` : q.v < 0.85 ? `Chậm hơn ${num((1 - q.v) * 100)}%` : ''; });
   const xa = cau.filter(q => q.x).sort((p, q) => Math.abs(Math.log(q.v)) - Math.abs(Math.log(p.v)))[0], hut = cau.flatMap((q, i) => q.nb != null && q.nb < 0.25 ? [i + 1] : []);
   const el = document.createElement('section'); el.className = 'so';
   el.innerHTML = `<h2>So với giọng mẫu</h2><p>${xa ? `Lệch nhiều nhất là câu ${cau.indexOf(xa) + 1}: ${xa.x.toLowerCase()} so với mẫu. Nghe lại câu này trước.` : 'Nhịp từng câu của bạn sát với mẫu.'}${hut.length ? ` Bạn nói liền sang câu sau, chưa dừng lấy hơi, ở cuối câu ${hut.join(', ')}.` : ''}</p>
@@ -371,10 +386,10 @@ function soMau(id, chunks, take, x, m) {
   let cur = -1; const o = { tick(p) { if (p.i !== cur) { cur = p.i; tr.forEach((r, j) => r.classList.toggle('now', j === cur)); } }, off() { cur = -1; tr.forEach(r => r.classList.remove('now')); } };
   tr.forEach((r, i) => r.lastElementChild.append(nutMau('Nghe mẫu rồi nghe bạn', () => doan(i), o)));
   $('.row', el).append(nutMau('Nghe lần lượt từng câu', () => cau.flatMap((_, i) => doan(i)), o));
-  const cv = $$('canvas', el), E = gm.env(id), dai = Math.max(c.d / k - c.t[0][0] / k, me[n - 1][1] - me[0][0]) + 0.3;
+  const cv = $$('canvas', el), E = gm.env(id), dau = cau[0].a, dai = Math.max(c.d / k - c.t[0][0] / k, cau[cau.length - 1].b - dau) + 0.3;
   const ve = () => cv.forEach((g0, j) => {
     const W = g0.clientWidth, H = 72, r = Math.min(2, devicePixelRatio || 1); if (!W) return; g0.width = W * r; g0.height = H * r; const g = g0.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
-    const t0 = j ? me[0][0] : c.t[0][0] / k, db = j ? take.db : E, lo = j ? x.thr : 0, hi = j ? x.peak : 1, X = t => t / dai * W, b0 = H - 20;
+    const t0 = j ? dau : c.t[0][0] / k, db = j ? take.db : E, lo = j ? x.thr : 0, hi = j ? x.peak : 1, X = t => t / dai * W, b0 = H - 20;
     g.fillStyle = css(j ? '--ink' : '--mut'); g.beginPath(); g.moveTo(0, b0);
     for (let p = 0; p < W; p++) { const a = Math.floor((p / W * dai + t0) * 100), b = Math.max(a + 1, Math.floor(((p + 1) / W * dai + t0) * 100)); let v = -200; for (let q = Math.max(0, a); q < b && q < db.length; q++) v = Math.max(v, db[q]); g.lineTo(p, b0 - clamp((v - lo) / (hi - lo), 0, 1.05) * (b0 - 6)); }
     g.lineTo(W, b0); g.closePath(); g.fill(); g.fillRect(0, b0, W, 1); g.fillStyle = css('--ink'); g.font = '600 13px "Be Vietnam Pro","Segoe UI",sans-serif'; let xa = -99;
@@ -449,7 +464,7 @@ function advise(r, x = {}) {
 }
 function showResult(el, take, r, o) {
   el.innerHTML = `<div class="band"><div class="wrap"><h2>${o.title || 'Kết quả lượt này'}</h2>${figs(o.figs)}</div></div>`;
-  const w = $('.wrap', el), adv = o.adv || advise(r, o), pins = [];
+  const w = $('.wrap', el), adv = o.adv || advise(r, o), pins = []; if (o.diem) $('h2', w).after(o.diem);
   adv.forEach(a => { if (a.at) { a.no = []; a.at.slice(0, 6).forEach(t => { pins.push({ k: pins.length + 1, at: t, t: a.t }); a.no.push([pins.length, t]); }); } });
   const p = profile(w, take, r, pins, o.zone); player(w, take, p, o.name);
   const ul = document.createElement('ul'); ul.className = 'adv';
@@ -589,7 +604,7 @@ V['hoi-thang'] = main => {
     if (!x.ok) return ask();
     const brk = x.pauses.filter(p => p.d >= 0.3).length, tail = x.runs[x.runs.length - 1].drop || 0, few = x.sylEst < L.syl * 0.55;
     const why = few ? 'Có vẻ bạn chưa đọc hết câu.' : brk ? `Bị ngắt ${brk} lần giữa câu.` : tail >= D.CFG.fade ? 'Hụt hơi ở mấy tiếng cuối.' : '';
-    hist.push({ lv, so, syl: L.syl, ok: !why, why, t: x.span }); if (few) hist.pop();
+    const idm = `thang-${lv}-${so}`; hist.push({ lv, so, syl: L.syl, ok: !why, why, t: x.span, d: gm.has(idm) ? D.scoreBreath(brk, x.span, gm.dai(idm), tail).d : null }); if (few) hist.pop();
     ph = 'say'; sayAt = b; st.prompt.innerHTML = `<div class="big">${why ? esc(why) : 'Trọn hơi.'}</div><div class="cue">${why ? (miss || few ? '' : 'Thử lại bậc này với câu khác.') : lv < C.LADDER.length - 1 ? `Lên bậc ${C.LADDER[lv + 1].syl} âm tiết.` : 'Hết thang!'}</div>`;
     if (why && !few) { if (++miss >= 2) end = true; } else if (!why) { lv++; miss = 0; if (lv >= C.LADDER.length) end = true; }
   };
@@ -603,9 +618,9 @@ V['hoi-thang'] = main => {
     },
     done(take) {
       if (!hist.length) { st.prompt.innerHTML = '<div class="big">Chưa nghe rõ giọng bạn.</div><div class="cue">Lại gần micro rồi lên thang lại.</div>'; return; }
-      const top = Math.max(0, ...hist.filter(h => h.ok).map(h => h.syl)), old = Math.max(0, ...by('hoi-thang').map(s => s.m.rung)); S.pick.bac = Math.max(0, C.LADDER.findIndex(L => L.syl === top)); log('hoi-thang', { rung: top });
+      const top = Math.max(0, ...hist.filter(h => h.ok).map(h => h.syl)), old = Math.max(0, ...by('hoi-thang').map(s => s.m.rung)); S.pick.bac = Math.max(0, C.LADDER.findIndex(L => L.syl === top)); const cd = hist.filter(h => h.d != null), tb = cd.length ? Math.round(cd.reduce((s, h) => s + h.d, 0) / cd.length * 10) / 10 : null; log('hoi-thang', { rung: top, ...(tb != null ? { d: tb } : {}) });
       st.prompt.innerHTML = `<div class="big">${top ? `Bạn nói trọn ${top} âm tiết trong một hơi.` : 'Chưa qua bậc đầu, thử lại nhé.'}</div><div class="cue">${top > old && old ? `Cao hơn lần trước ${top - old} âm tiết.` : top >= 20 ? 'Đủ hơi cho hầu hết câu nói trên bục.' : 'Khi soạn bài, đừng để cụm nào dài hơn số này.'}</div>`;
-      out.innerHTML = `<div class="band"><div class="wrap"><h2>Từng bậc</h2><table class="stack"><thead><tr><th>Độ dài câu</th><th>Kết quả</th><th>Thời gian đọc</th><th>Giọng mẫu</th></tr></thead><tbody>${hist.map(h => `<tr><td data-l="Độ dài câu">${h.syl} âm tiết</td><td data-l="Kết quả">${h.ok ? '✓ Trọn hơi' : esc(h.why)}</td><td data-l="Thời gian đọc">${num(h.t, 1)} giây${gm.has(`thang-${h.lv}-${h.so}`) ? `, mẫu ${num(gm.dai(`thang-${h.lv}-${h.so}`), 1)}` : ''}</td><td data-l="Giọng mẫu" class="nut" data-m="thang-${h.lv}-${h.so}"></td></tr>`).join('')}</tbody></table></div></div>`;
+      out.innerHTML = `<div class="band"><div class="wrap"><h2>Từng bậc</h2>${tb != null ? `<section class="diem"><div class="to10"><b>${so1(tb)}</b><span>/10</span><em>so với giọng mẫu</em></div><div><p>Trung bình ${cd.length} câu vừa đọc. Mỗi câu: trọn một hơi 5 điểm, sát thời gian của mẫu 3 điểm, tiếng cuối còn rõ 2 điểm.</p></div></section>` : ''}<table class="stack"><thead><tr><th>Độ dài câu</th><th>Kết quả</th><th>Điểm</th><th>Thời gian đọc</th><th>Giọng mẫu</th></tr></thead><tbody>${hist.map(h => `<tr><td data-l="Độ dài câu">${h.syl} âm tiết</td><td data-l="Kết quả">${h.ok ? '✓ Trọn hơi' : esc(h.why)}</td><td data-l="Điểm">${h.d == null ? '–' : so1(h.d) + '/10'}</td><td data-l="Thời gian đọc">${num(h.t, 1)} giây${gm.has(`thang-${h.lv}-${h.so}`) ? `, mẫu ${num(gm.dai(`thang-${h.lv}-${h.so}`), 1)}` : ''}</td><td data-l="Giọng mẫu" class="nut" data-m="thang-${h.lv}-${h.so}"></td></tr>`).join('')}</tbody></table></div></div>`;
       $$('[data-m]', out).forEach(e => { if (gm.has(e.dataset.m)) e.append(nutMau('Nghe mẫu', () => [{ id: e.dataset.m }])); });
       $('.wrap', out).append(nextBtn('hoi-thang'));
     } });
@@ -644,8 +659,10 @@ V['nhip'] = main => {
     const id = cur.id, c = TIENG.clip[id]; let tu = 0;
     const tap = i => { if (rec.busy || !c) return; tu = i; if (nghe?.getAttribute('aria-pressed')) gm.el.currentTime = c.t[i][0]; };
     run = readRun(st, ch, () => mode, { tap, at: () => { if (!c) return; const k = gm.k(id); return c.t.map(([a, b]) => [a / k + 0.3, b / k + 0.3]); }, done(take, x, m, full) {
-      log('nhip', { ...core(x), hit: m ? +(m.hit / Math.max(1, m.planned) * 100).toFixed(0) : null, pid: cur.id });
-      showResult(out, take, x, { figs: [figRate(x), m ? [`${m.hit}/${m.planned}`, '', 'Dấu ngắt khớp với giọng', m.extra.length ? `${m.extra.length} chỗ ngắt giữa cụm` : 'Không ngắt giữa cụm'] : figRest(x), figFade(x), figRest(x)].slice(0, m ? 4 : 3), match: m, chunks: ch, so: c && m ? soMau(id, ch, take, x, m) : null, name: 'Đọc: ' + cur.n, title: full ? 'Kết quả lượt này' : 'Bạn dừng giữa bài, đây là phần đã đọc', foot: foot() });
+      const cau = c && m ? soCau(id, ch, x, m) : null, z = cau && D.scoreRead(ch, cau, m, x.fadePct), cu = Math.max(0, ...by('nhip').filter(s => s.m.pid === id && s.m.d != null).map(s => s.m.d));
+      log('nhip', { ...core(x), hit: m ? +(m.hit / Math.max(1, m.planned) * 100).toFixed(0) : null, pid: cur.id, ...(z ? { d: z.d } : {}) });
+      let diem = z && bangDiem(z, loiDiem(z, cau, m, x), cu, x.noisy ? 'Phòng ồn hoặc micro ở xa, điểm này chỉ để tham khảo.' : ''); if (c && !z) diem = khongCham('Đọc hết bài thì app mới chấm điểm so với giọng mẫu.');
+      showResult(out, take, x, { figs: [figRate(x), m ? [`${m.hit}/${m.planned}`, '', 'Dấu ngắt khớp với giọng', m.extra.length ? `${m.extra.length} chỗ ngắt giữa cụm` : 'Không ngắt giữa cụm'] : figRest(x), figFade(x), figRest(x)].slice(0, m ? 4 : 3), match: m, chunks: ch, diem, so: cau ? soMau(id, ch, take, x, cau) : null, name: 'Đọc: ' + cur.n, title: full ? 'Kết quả lượt này' : 'Bạn dừng giữa bài, đây là phần đã đọc', foot: foot() });
     } });
     let nghe = null; if (!c) return;
     const ve = theoMau(st); let at = -1;
@@ -655,7 +672,7 @@ V['nhip'] = main => {
     st.x.append(nghe);
   };
   ui(); mk();
-  how(hw, 'Cách tập', ['Bấm “Nghe mẫu”, mắt theo chữ, để ý chỗ mẫu dừng. Chạm vào một cụm để nghe từ cụm đó.', 'Lượt một để máy chạy theo nhịp đích, bạn bám theo.', 'Lượt hai chuyển sang “Chạy theo giọng tôi” và giữ nguyên nhịp vừa rồi.', 'Đến chữ “hít” thì dừng hẳn, ngậm miệng, hít xong mới nói tiếp.', 'Xem bảng “So với giọng mẫu”, nghe lại câu lệch nhiều nhất rồi đọc lại bài.'], 'Giữ nhịp là biết chỗ nào được nghỉ, không phải nói đều như máy. Khi chỗ nghỉ đã định sẵn, bạn không bị cuốn theo tốc độ của cơn hồi hộp.');
+  how(hw, 'Cách tập', ['Bấm “Nghe mẫu”, mắt theo chữ, để ý chỗ mẫu dừng. Chạm vào một cụm để nghe từ cụm đó.', 'Lượt một để máy chạy theo nhịp đích, bạn bám theo.', 'Lượt hai chuyển sang “Chạy theo giọng tôi” và giữ nguyên nhịp vừa rồi.', 'Đến chữ “hít” thì dừng hẳn, ngậm miệng, hít xong mới nói tiếp.', 'Xem điểm và bảng “So với giọng mẫu”, nghe lại câu lệch nhiều nhất rồi đọc lại bài.'], 'Giữ nhịp là biết chỗ nào được nghỉ, không phải nói đều như máy. Khi chỗ nghỉ đã định sẵn, bạn không bị cuốn theo tốc độ của cơn hồi hộp.');
 };
 
 /* ---------- Thư viện bài đọc ---------- */
@@ -703,14 +720,15 @@ V['nhan'] = main => {
       if (!flat) { flat = { take, x }; out.innerHTML = ''; paint(); bar(); return; }
       const from = D.sylCount(q.s.slice(0, q.s.indexOf(q.kw))), to = from + D.sylCount(q.kw), m = D.compareEmphasis(flat.take, take, from, to, N);
       if (!m) { st.say('Chưa so được hai lượt. Đọc lại lượt nhấn.'); paint(); return; }
-      log('nhan', { pass: m.pass, gain: +m.gain.toFixed(1), str: +m.stretch.toFixed(2) }); paint();
+      const mz = TIENG.clip[q.idk], dn = mz?.z && D.scoreEmphasis(m, mz.z);   // mẫu mà app còn chưa đo được thì không chấm, kẻo đọc đúng vẫn bị điểm thấp
+      log('nhan', { pass: m.pass, gain: +m.gain.toFixed(1), str: +m.stretch.toFixed(2), ...(dn ? { d: dn.d } : {}) }); paint();
       const gap = Math.max(m.before, m.after), chip = (o, t, s) => ({ k: o ? 'ok' : 'fix', t, s });
       const adv = [chip(m.cues.pause, m.cues.pause ? `Có khoảng lặng ${num(gap, 1)} giây ${m.before >= m.after ? 'trước' : 'sau'} từ khóa` : 'Chưa có khoảng lặng quanh từ khóa', m.cues.pause ? 'Khoảng lặng báo cho người nghe: phần quan trọng ở đây.' : 'Ngừng khoảng nửa giây ngay trước từ khóa. Đây là cách nhấn dễ nhất.'),
         chip(m.cues.long, m.cues.long ? `Từ khóa dài gấp ${num(m.stretch, 2)} lần lượt đều` : 'Từ khóa chưa được kéo dài', m.cues.long ? 'Người nghe kịp ghi nhận.' : 'Nói chậm riêng từ khóa, phần còn lại giữ nguyên tốc độ.'),
         chip(m.cues.loud, m.cues.loud ? `Từ khóa to hơn ${num(m.gain, 1)} dB so với lượt đều` : 'Từ khóa chưa to hơn', m.cues.loud ? 'Độ to vừa đủ để nổi lên.' : 'Đẩy thêm hơi từ bụng vào từ khóa. Đừng lên giọng, vì dễ làm sai dấu thanh.')].sort((a, b) => (a.k === 'fix' ? 0 : 1) - (b.k === 'fix' ? 0 : 1));
       const f = document.createElement('div'); f.className = 'row'; f.innerHTML = '<button type="button" class="pri">Câu tiếp</button>'; f.firstChild.onclick = () => { $('#nx').click(); main.scrollIntoView(); }; if (gm.has(q.idk)) f.append(nutMau('Nghe mẫu rồi nghe bạn', () => [{ id: q.idk }, { url: audioUrl }])); if (n0 + 3 <= by('nhan').length) f.append(nextBtn('nhan'));
       const z = TIENG.clip[q.idk]?.z, moc = (t, u) => z ? `Mẫu ${t}, ${u}` : u[0].toUpperCase() + u.slice(1);
-      showResult(out, take, x, { title: m.pass ? `Nghe rõ từ khóa “${esc(q.kw)}”` : `Từ khóa “${esc(q.kw)}” chưa nổi lên`, figs: [[num(gap, 1), 'giây', 'Lặng quanh từ khóa', moc(num(z?.[0], 1), 'đạt từ 0,15 giây')], ['×' + num(m.stretch, 2), '', 'Độ dài so với lượt đều', moc('×' + num(z?.[1], 2), 'đạt từ 1,15 lần')], [(m.gain >= 0 ? '+' : '−') + num(Math.abs(m.gain), 1), 'dB', 'Độ to so với lượt đều', moc('+' + num(z?.[2], 1), 'đạt từ 2 dB')]], adv, zone: m.emph, name: 'Nhấn: ' + q.kw, foot: f });
+      showResult(out, take, x, { title: m.pass ? `Nghe rõ từ khóa “${esc(q.kw)}”` : `Từ khóa “${esc(q.kw)}” chưa nổi lên`, figs: [[num(gap, 1), 'giây', 'Lặng quanh từ khóa', moc(num(z?.[0], 1), 'đạt từ 0,15 giây')], ['×' + num(m.stretch, 2), '', 'Độ dài so với lượt đều', moc('×' + num(z?.[1], 2), 'đạt từ 1,15 lần')], [(m.gain >= 0 ? '+' : '−') + num(Math.abs(m.gain), 1), 'dB', 'Độ to so với lượt đều', moc('+' + num(z?.[2], 1), 'đạt từ 2 dB')]], adv, zone: m.emph, name: 'Nhấn: ' + q.kw, foot: f, diem: mz && !dn ? khongCham('Câu này app chưa đo chắc được từ khóa ở giọng mẫu nên không chấm điểm.') : dn && bangDiem(dn, 'Hai cách nhấn rõ nhất của bạn tính 4 điểm mỗi cách, cách còn lại 2 điểm. Bằng mẫu là trọn điểm.', 0, x.noisy ? 'Phòng ồn hoặc micro ở xa, điểm này chỉ để tham khảo.' : '') });
     } });
   paint(); bar();
   how(hw, 'Cách tập', ['Bấm “Nghe mẫu” trước mỗi lượt: mẫu đọc phẳng ở lượt một, đọc nhấn ở lượt hai.', 'Lượt một đọc phẳng để làm mốc so sánh.', 'Lượt hai chỉ nhấn đúng từ gạch chân, các từ khác giữ nguyên.', 'Dùng ít nhất hai trong ba cách: lặng trước, kéo dài, nói to hơn.', 'Thử từ khóa khác trong cùng câu để thấy ý thay đổi.'], 'Tiếng Việt có dấu thanh, lên giọng tùy tiện có thể làm từ nghe thành nghĩa khác. Vì vậy app tập nhấn bằng khoảng lặng, độ dài và độ to. Nghiên cứu ngữ âm về nhấn trong tiếng Việt cũng ghi nhận vai trò của độ dài và độ to, bên cạnh cao độ.');
@@ -860,7 +878,7 @@ V['dau-vao'] = main => {
 function lineChart(el, title, pts, o) {
   const d = document.createElement('div'); d.innerHTML = `<h3>${title}</h3><small>${o.sub}</small><svg role="img" aria-label="${title}"></svg>`; el.append(d); const svg = $('svg', d), tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; d.append(tip);
   const draw = () => {
-    const w = svg.clientWidth, h = 170, L = 38, R = 46, T = 14, B = 24; if (!w) return; const vs = pts.map(p => p.v).concat(o.ref || []); let lo = o.zero === false ? Math.min(...vs) : 0, hi = Math.max(...vs, lo + 1); if (o.zero === false) { const q = (hi - lo) * 0.2 || 10; lo -= q; hi += q; } else hi *= 1.12;
+    const w = svg.clientWidth, h = 170, L = 38, R = 46, T = 14, B = 24; if (!w) return; const vs = pts.map(p => p.v).concat(o.ref || []); let lo = o.zero === false ? Math.min(...vs) : 0, hi = Math.max(...vs, lo + 1); if (o.zero === false) { const q = (hi - lo) * 0.2 || 10; lo -= q; hi += q; } else hi = o.max || hi * 1.12;
     const X = i => pts.length < 2 ? (L + w - R) / 2 : L + i / (pts.length - 1) * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), step = [0.5, 1, 2, 5, 10, 20, 25, 50, 100].find(s => (hi - lo) / s <= 4) || 200, tk = []; for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) tk.push(v);
     const e = pts[pts.length - 1], tx = (x, y, s, a = '') => `<text x="${x}" y="${y}" font-size="13" fill="var(--mut)" ${a}>${s}</text>`;
     svg.innerHTML = tk.map(v => `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>` + tx(L - 8, Y(v) + 4, num(v, step < 1 ? 1 : 0), 'text-anchor="end"')).join('') + (o.ref || []).map(v => `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--mut)" stroke-width="1.5" stroke-dasharray="6 4"/>`).join('') + (o.ref ? tx(w - R + 6, Y(o.ref[0]) + 4, 'Đích') : '')
@@ -876,13 +894,14 @@ V['nhat-ky'] = main => {
     <div class="band"><div class="wrap"><h2>Các lượt gần đây</h2><div id="tb"></div><div class="row"><button type="button" id="ex">Tải bản sao lưu</button><button type="button" id="im">Khôi phục từ bản sao lưu</button><input type="file" id="fi" accept=".json,application/json" hidden><span id="ms" class="mut" role="status"></span></div></div></div>`;
   const ch = $('#ch'), pt = (ex, f) => by(...ex).map(s => ({ ts: s.ts, v: f(s.m) })).filter(p => p.v != null && isFinite(p.v)).slice(-40);
   [['Tốc độ nói', pt(['nhip', 'dien-tap', 'dau-vao'], m => m.rate), { u: 'âm tiết/phút', sub: 'Âm tiết mỗi phút, tính cả chỗ nghỉ', ref: [S.target], zero: false }],
+   ['Điểm so với giọng mẫu', pt(['nhip'], m => m.d), { u: 'điểm', d: 1, sub: 'Thang 10, tính ở bài Đọc theo dấu ngắt', max: 10 }],
    ['Độ dài một hơi', pt(['hoi-thang'], m => m.rung), { u: 'âm tiết', sub: 'Bậc cao nhất đọc trọn, tính bằng âm tiết', ref: [20] }],
    ['Giữ hơi “s…”', pt(['hoi-dai'], m => m.kind === 's' ? m.best : null), { u: 'giây', d: 1, sub: 'Giây, càng dài càng tốt' }],
    ['Cụm bị hụt hơi', pt(['nhip', 'dien-tap', 'dau-vao', 'mach-khung'], m => m.fade), { u: '%', sub: 'Phần trăm số cụm, càng thấp càng tốt', ref: [25] }],
    ['Đứng lại giữa chừng', pt(['mach-khung', 'dien-tap', 'dau-vao'], m => m.fpm), { u: 'lần/phút', d: 1, sub: 'Số lần lặng quá 2,5 giây trong mỗi phút' }],
    ['Nối lại khi mất ý', pt(['mach-cuu'], m => m.rec), { u: 'giây', d: 1, sub: 'Giây, từ lúc mất ý đến lúc nói tiếp', ref: [4] }]].forEach(([t, p, o]) => { if (p.length) lineChart(ch, t, p, o); });
-  const say = { 'dau-vao': m => `${num(m.rate)} âm tiết/phút khi đọc, ngân ${num(m.a, 1)} giây`, 'hoi-tho': m => mmss(m.dur) + ' phút', 'hoi-dai': m => `${m.kind === 's' ? 'Xì' : 'Ngân'} ${num(m.best, 1)} giây`, 'hoi-thang': m => m.rung + ' âm tiết một hơi', nhip: m => `${num(m.rate)} âm tiết/phút${m.hit != null ? `, khớp ${m.hit}% dấu ngắt` : ''}`, nhan: m => m.pass ? 'Nghe rõ từ khóa' : 'Từ khóa chưa nổi', 'mach-khung': m => `Đứng ${num(m.fpm, 1)} lần/phút`, 'mach-cuu': m => m.rec ? `Nối lại sau ${num(m.rec, 1)} giây` : 'Chưa kịp dừng', 'dien-tap': m => `${mmss(m.dur)} phút, ${num(m.rate)} âm tiết/phút, ${{ full: 'nhìn cả bài', key: 'chỉ từ khóa', off: 'không nhìn chữ' }[m.see] || ''}` };
-  const rows = S.sessions.slice(-30).reverse(); $('#tb').innerHTML = rows.length ? `<table class="stack"><thead><tr><th>Ngày</th><th>Bài</th><th>Kết quả</th></tr></thead><tbody>${rows.map(s => { const d = new Date(s.ts); return `<tr><td data-l="Ngày">${dm(s.ts)}, ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}</td><td data-l="Bài">${EX[s.ex]?.n || esc(s.ex)}</td><td data-l="Kết quả">${EX[s.ex] ? esc(say[s.ex](s.m)) : ''}</td></tr>`; }).join('')}</tbody></table>` : '<p class="mut">Chưa có dữ liệu.</p>';
+  const dg = m => m.d != null ? so1(m.d) + '/10, ' : '', say = { 'dau-vao': m => `${num(m.rate)} âm tiết/phút khi đọc, ngân ${num(m.a, 1)} giây`, 'hoi-tho': m => mmss(m.dur) + ' phút', 'hoi-dai': m => `${m.kind === 's' ? 'Xì' : 'Ngân'} ${num(m.best, 1)} giây`, 'hoi-thang': m => dg(m) + m.rung + ' âm tiết một hơi', nhip: m => `${dg(m)}${num(m.rate)} âm tiết/phút${m.hit != null ? `, khớp ${m.hit}% dấu ngắt` : ''}`, nhan: m => dg(m) + (m.pass ? 'nghe rõ từ khóa' : 'từ khóa chưa nổi'), 'mach-khung': m => `Đứng ${num(m.fpm, 1)} lần/phút`, 'mach-cuu': m => m.rec ? `Nối lại sau ${num(m.rec, 1)} giây` : 'Chưa kịp dừng', 'dien-tap': m => `${mmss(m.dur)} phút, ${num(m.rate)} âm tiết/phút, ${{ full: 'nhìn cả bài', key: 'chỉ từ khóa', off: 'không nhìn chữ' }[m.see] || ''}` };
+  const rows = S.sessions.slice(-30).reverse(); $('#tb').innerHTML = rows.length ? `<table class="stack"><thead><tr><th>Ngày</th><th>Bài</th><th>Kết quả</th></tr></thead><tbody>${rows.map(s => { const d = new Date(s.ts); return `<tr><td data-l="Ngày">${dm(s.ts)}, ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}</td><td data-l="Bài">${EX[s.ex]?.n || esc(s.ex)}</td><td data-l="Kết quả">${EX[s.ex] ? esc((t => t[0].toUpperCase() + t.slice(1))(say[s.ex](s.m))) : ''}</td></tr>`; }).join('')}</tbody></table>` : '<p class="mut">Chưa có dữ liệu.</p>';
   const recs = async () => { const box = $('#rc'); if (!box) return; let a = []; try { a = await vault.all(); } catch (e) {} if (!$('#rc')) return; a.sort((x, y) => x.ts - y.ts); box.hidden = !a.length; $('#r0').hidden = !!a.length; box.innerHTML = ''; a.forEach(x => { const r = document.createElement('div'); r.innerHTML = `<div><h3></h3><small>${dm(x.ts)}, dài ${mmss(x.pcm.length / D.SR)}</small></div><div class="row"><button type="button">Nghe</button><button type="button" class="link">Xóa</button></div>`; $('h3', r).textContent = x.title; const [p, q] = $$('button', r); p.onclick = () => { stopAudio(); audio = document.createElement('audio'); audio.controls = true; audio.src = URL.createObjectURL(new Blob([D.wav(x.pcm)], { type: 'audio/wav' })); hear(audio); p.replaceWith(audio); audio.play().catch(() => {}); }; q.onclick = async () => { if (!q.dataset.sure) { q.dataset.sure = 1; q.textContent = 'Bấm lần nữa để xóa'; return; } await vault.del(x.id); recs(); }; box.append(r); }); }; recs();
   const ms = t => { $('#ms').textContent = t; };
   $('#ex').onclick = async () => { try { await saveFile(`luyen-giong-${dayKey()}.json`, JSON.stringify(S)); ms('Đã tạo bản sao lưu (không gồm bản ghi âm).'); } catch (e) { ms('Chưa tải được bản sao lưu.'); } };
@@ -903,7 +922,7 @@ V['cach-do'] = main => {
       ['Chỗ ngân dài', 'Âm giữ nguyên cao độ và âm sắc. Có thể là “ờ”, “à”, cũng có thể là từ bạn cố ý kéo dài.', 'Từ 0,45 giây'],
       ['Độ nhấn', 'So từ khóa ở lượt nhấn với chính nó ở lượt đọc đều.', 'Đạt 2 trong 3: lặng 0,15 giây, dài 1,15 lần, to 2 dB']].map(row).join('')}</tbody></table>
     <h2>Đích 210 âm tiết/phút từ đâu ra</h2><p>Nghiên cứu của Pellegrino, Coupé và Marsico (2011) đo được người Việt đọc thành tiếng ở tốc độ bình thường khoảng 5,22 âm tiết/giây, không tính khoảng lặng trên 0,15 giây. App lấy chậm hơn một chút, khoảng 4,4 âm tiết/giây, và dành 20% thời gian để nghỉ: 4,4 × 60 × 0,8 ≈ 211. Đây là cách ước lượng của app cho người nói trước đám đông. Phòng lớn, nhiều vang hoặc nhiều số liệu thì nên chậm hơn.</p>
-    ${Object.keys(TIENG.clip).length ? `<h2>Giọng mẫu và phần so sánh</h2><p>Giọng mẫu là giọng máy, giọng nam miền Bắc “Minh Đức” của bộ VieNeu-TTS v3 Turbo. Mỗi câu được nghe lại bằng một bộ nhận dạng tiếng Việt để tìm chỗ đọc sai chữ, rồi chỗ ngắt được đặt về khoảng 0,35 giây ở dấu “/” và 0,8 giây ở dấu “hít”. Ở lượt đọc nhấn, từ khóa của mẫu được app kéo dài và tăng độ to để dễ nhận ra.</p><p>App so nhịp, thời gian từng câu và chỗ nghỉ của bạn với mẫu, không chấm phát âm. Từ vay mượn được đọc theo lối quen dùng: bitum là “bi tum”, polymer là “pô li me”, PPA là “pê pê a”. Mẫu dùng để tham khảo nhịp, bạn không cần bắt chước giọng.</p>` : ''}
+    ${Object.keys(TIENG.clip).length ? `<h2>Giọng mẫu và phần so sánh</h2><p>Giọng mẫu là giọng máy, giọng nam miền Bắc “Minh Đức” của bộ VieNeu-TTS v3 Turbo. Mỗi câu được nghe lại bằng một bộ nhận dạng tiếng Việt để tìm chỗ đọc sai chữ, rồi chỗ ngắt được đặt về khoảng 0,35 giây ở dấu “/” và 0,8 giây ở dấu “hít”. Ở lượt đọc nhấn, từ khóa của mẫu được app kéo dài và tăng độ to để dễ nhận ra.</p><p>Điểm trên thang 10 cho biết bạn đọc sát mẫu đến đâu. Mẫu luôn được tính ở tốc độ đích bạn đang đặt.</p><table class="stack"><thead><tr><th>Bài đọc</th><th>Trọn điểm</th><th>Trừ điểm khi</th></tr></thead><tbody>${[['Nhịp từng câu, 4 điểm', 'Thời gian đọc câu lệch mẫu không quá 5%', 'Lệch càng nhiều trừ càng nhiều, nhanh gấp 1,45 lần là hết điểm'], ['Ngắt đúng chỗ, 3 điểm', 'Dừng ở mọi dấu ngắt, không dừng giữa cụm', 'Bỏ dấu “hít” hoặc dừng giữa cụm trừ đủ một phần, bỏ dấu “/” trừ nhẹ hơn'], ['Nghỉ cuối câu, 2 điểm', 'Nghỉ từ 0,6 đến 1,8 lần mẫu', 'Dưới 0,25 giây là mất điểm chỗ đó, nghỉ quá lâu thì trừ dần'], ['Giữ hơi cuối cụm, 1 điểm', 'Không cụm nào hụt hơi', 'Một nửa số cụm hụt hơi là hết điểm']].map(a => `<tr>${a.map((t, i) => `<td data-l="${['Bài đọc', 'Trọn điểm', 'Trừ điểm khi'][i]}">${t}</td>`).join('')}</tr>`).join('')}</tbody></table><p>Ở câu nhấn, hai cách nhấn rõ nhất tính 4 điểm mỗi cách, cách còn lại 2 điểm. Ở thang hơi, trọn một hơi 5 điểm, sát thời gian của mẫu 3 điểm, tiếng cuối còn rõ 2 điểm. Cách chia điểm do app đặt ra để bạn theo dõi mình qua các lần tập, không phải thang chấm của hội đồng.</p><p>App so nhịp, thời gian từng câu và chỗ nghỉ của bạn với mẫu, không chấm phát âm. Từ vay mượn được đọc theo lối quen dùng: bitum là “bi tum”, polymer là “pô li me”, PPA là “pê pê a”. Mẫu dùng để tham khảo nhịp, bạn không cần bắt chước giọng.</p>` : ''}
     <h2>Những gì app không đo được</h2><ul><li>Phát âm đúng hay sai, giọng vùng miền, nội dung hay hoặc dở.</li><li>Ánh mắt, dáng đứng, cử chỉ.</li><li>Độ to thật ở cuối phòng. App chỉ so giọng bạn với chính nó trong cùng một lượt.</li><li>Khi phòng ồn hoặc micro tự chỉnh âm lượng (hay gặp ở điện thoại, tai nghe không dây), phần hụt hơi và độ nhấn kém chính xác.</li></ul>
     <p>Nếu bạn khàn tiếng kéo dài hoặc đau khi nói, hãy ngừng tập và đi khám tai mũi họng.</p>
     <h2>Nguồn</h2><ol><li>F. Pellegrino, C. Coupé và E. Marsico, “A cross-language perspective on speech information rate,” <i>Language</i>, tập 87, số 3, tr. 539–558, 2011. Số 5,22 ± 0,08 ở Bảng 1.</li><li>S. Jannedy, “Prosodic focus in Vietnamese,” <i>Interdisciplinary Studies on Information Structure</i>, tập 8, tr. 209–230, 2007. Khảo sát thăm dò về cao độ, độ dài và độ to khi nhấn trong tiếng Việt.</li><li>Howe và Dwyer (2007), <i>Basic Communication Course Annual</i>, tập 19: nhóm sinh viên tập thở bụng giảm lo lắng qua các lần nói. Mới đối chiếu ở phần tóm tắt, chưa đọc toàn văn.</li><li>Giọng mẫu: VieNeu-TTS v3 Turbo của Phạm Nguyễn Ngọc Bảo, giấy phép Apache 2.0, huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo.</li><li>Số liệu mặt đường mát trong bài đọc: lấy từ đề cương đề tài của bạn.</li></ol></div></div>`;

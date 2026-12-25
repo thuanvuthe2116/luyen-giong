@@ -351,6 +351,42 @@ function chunkTimes(chunks, res, m) {
   return out;
 }
 
+/* ---------- chấm điểm trên thang 10 so với giọng mẫu ---------- */
+/* Ghép từng câu: T là mốc từng cụm của mẫu, k là tốc độ phát của mẫu, me là mốc từng cụm của người đọc */
+function pairSentences(chunks, T, k, me) {
+  const n = chunks.length, out = []; let i0 = 0;
+  chunks.forEach((ch, i) => {
+    if (ch.br !== 2 && i < n - 1) return;
+    const A = T[i0][0], B = T[i][1], a = me[i0][0], b = me[i][1], het = i === n - 1;
+    out.push({ i0, i, syl: chunks.slice(i0, i + 1).reduce((x, c) => x + c.syl, 0), A, B, a, b, dm: (B - A) / k, db: b - a, nm: het ? null : (T[i + 1][0] - B) / k, nb: het ? null : me[i + 1][0] - b }); i0 = i + 1;
+  });
+  out.forEach(q => { q.v = q.dm / q.db; });
+  return out;
+}
+/* Lệch tới 5% coi như bằng mẫu, lệch khoảng 1,45 lần thì hết điểm */
+const nearTempo = v => clampN(1 - (Math.abs(Math.log(v)) - 0.05) / 0.33, 0, 1);
+/* Nghỉ cuối câu: dưới 0,25 giây là không nghỉ; từ 0,6 đến 1,8 lần mẫu là đủ; dài quá thì giảm dần */
+const nearRest = (d, m) => d < 0.25 ? 0 : d < 0.6 * m ? 0.3 + 0.7 * (d - 0.25) / Math.max(0.01, 0.6 * m - 0.25) : d <= 1.8 * m ? 1 : clampN(1 - (d - 1.8 * m) / 2.5, 0, 1);
+const tenth = x => Math.round(x * 10) / 10;
+const total10 = p => ({ parts: p.map(([k, max, v]) => ({ k, max, d: tenth(max * v) })), d: tenth(p.reduce((s, [, max, v]) => s + tenth(max * v), 0)) });
+function scoreRead(chunks, cau, m, fadePct) {
+  const wsum = (a, w, v) => a.reduce((s, q) => s + w(q) * v(q), 0) / Math.max(1e-9, a.reduce((s, q) => s + w(q), 0));
+  const sot = m.missed.reduce((s, i) => s + (chunks[i].br === 2 ? 1 : 0.6), 0), nghi = cau.filter(q => q.nb != null);
+  const co = fadePct != null;
+  return total10([['nhip', co ? 4 : 5, wsum(cau, q => q.syl, q => nearTempo(q.v))],
+    ['ngat', 3, clampN(1 - (sot + m.extra.length) / Math.max(4, m.planned), 0, 1)],
+    ['nghi', 2, nghi.length ? wsum(nghi, () => 1, q => nearRest(q.nb, q.nm)) : 1],
+    ...(co ? [['hoi', 1, clampN(1 - fadePct / 50, 0, 1)]] : [])]);
+}
+/* Đọc nhấn: z = [lặng, độ dài, dB] của mẫu. Hai cách nhấn rõ nhất được tính nặng hơn, vì bài tập chỉ đòi hai trong ba cách */
+function scoreEmphasis(m, z) {
+  const f = (v, o, dat, mau) => v >= mau ? 1 : v >= dat ? 0.7 + 0.3 * (v - dat) / Math.max(1e-6, mau - dat) : clampN(0.7 * (v - o) / (dat - o), 0, 0.7), gap = Math.max(m.before, m.after);
+  const c = [['lang', f(gap, 0, 0.15, clampN(z[0], 0.3, 0.5)) * (gap > 1.5 ? 0.6 : 1)], ['dai', f(m.stretch, 1, 1.15, clampN(z[1], 1.25, 1.6))], ['to', f(m.gain, 0, 2, clampN(z[2], 3, 6))]];
+  return total10(c.sort((a, b) => b[1] - a[1]).map(([k, v], i) => [k, i < 2 ? 4 : 2, v]));
+}
+/* Một hơi, một ý: trọn hơi 5 điểm, sát thời gian của mẫu 3 điểm, giữ được tiếng cuối 2 điểm */
+const scoreBreath = (breaks, dur, mau, drop) => total10([['tron', 5, clampN(1 - 0.7 * breaks, 0, 1)], ['nhip', 3, nearTempo(mau / dur)], ['cuoi', 2, clampN(1 - (drop - 5) / 5, 0, 1)]]);
+
 /* ---------- so hai lượt đọc cùng câu: đọc đều và đọc nhấn ---------- */
 const clampN = (x, a, b) => Math.min(b, Math.max(a, x));
 function speechFrames(take) {   // bỏ khoảng lặng >= 120 ms để hai lượt khớp nhau theo tiếng
@@ -535,7 +571,7 @@ function wav(pcm) {
   return b;
 }
 
-const API = { SR, HOP, FPS, CFG, Framer, Resampler, framesOf, pct, mean, sd, median, threshold, runsOf, nucleiOf, analyze, sustain,
+const API = { SR, HOP, FPS, CFG, pairSentences, scoreRead, scoreEmphasis, scoreBreath, Framer, Resampler, framesOf, pct, mean, sd, median, threshold, runsOf, nucleiOf, analyze, sustain,
   matchPauses, chunkTimes, compareEmphasis, sylCount, wordSyl, readNumber, parseMarked, toChunks, toMarked, autoMark, wav };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.DSP = API;
 })(typeof self !== 'undefined' ? self : this);
