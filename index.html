@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Luyện giọng</title>
+<meta name="description" content="Ứng dụng luyện hơi, nhịp, nhấn và giữ mạch ý khi thuyết trình bằng tiếng Việt.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141618" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Luyện giọng">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#hom-nay">Luyện giọng</a>
+  <nav id="nav" aria-label="Các phần luyện tập"></nav>
+  <button id="micoff" class="micoff" hidden type="button">Tắt micro</button>
+</header>
+<main id="main"></main>
+<footer>
+  <p>Giọng của bạn được phân tích ngay trên máy này, bản ghi âm không gửi đi đâu. <a href="#cach-do">Cách app đo và giới hạn</a></p>
+</footer>
+<script src="dsp.js"></script>
+<script src="khoa.js"></script>
+</body>
+</html>
